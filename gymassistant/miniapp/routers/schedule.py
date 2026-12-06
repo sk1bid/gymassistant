@@ -71,6 +71,9 @@ async def active_training(session: Session, user, training) -> dict:
             "exercises": [exercise_json(e) for e in exercises],
         } if day else None,
         "done": len(done),
+        # Пропущенные двигают план (поэтому входят в done), но сделанными не являются:
+        # главная пишет «1 из 12 подходов» только про то, что правда поднято.
+        "skipped": sum(1 for s in done if s.skipped),
         "total": len(plan),
         # Что делать прямо сейчас. None — план отработан целиком и осталось только
         # нажать «Завершить», поэтому выделять в списке нечего.

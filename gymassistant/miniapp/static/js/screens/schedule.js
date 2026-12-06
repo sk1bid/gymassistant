@@ -9,7 +9,7 @@
 import { api, cached } from './../api.js';
 import { go } from './../router.js';
 import { haptic } from './../tg.js';
-import { escape, on, onAction, onAll, plural, render, same, sheet } from './../ui.js';
+import { act, escape, on, onAction, onAll, plural, q, render, same, sheet } from './../ui.js';
 
 export async function scheduleScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
@@ -35,7 +35,12 @@ function paintSchedule(data) {
 
   render(`
     <h1>Расписание</h1>
-    <p class="subtitle">${escape(data.program.name)}</p>
+    <!-- Активная программа — ссылкой на список программ. Раньше сменить её можно было
+         только через Профиль → Программы, хотя думают о ней именно здесь. -->
+    <button class="program-switch" id="to-programs">
+      <span class="grow">${escape(data.program.name)}</span>
+      <span class="do">Сменить</span>
+    </button>
 
     ${data.days.map((day) => {
       const isToday = day.day_of_week === data.today;
@@ -59,6 +64,7 @@ function paintSchedule(data) {
   `);
 
   onAction('[data-day]', (node) => go(`/day/${node.dataset.day}`));
+  on('#to-programs', 'click', () => go('/programs'));
 }
 
 export async function dayScreen({ id }, stale) {
@@ -377,14 +383,14 @@ function editRounds(program, reload) {
     };
   });
 
-  form.node.querySelector('#save').onclick = async () => {
+  act(form.node.querySelector('#save'), async () => {
     await api.programs.update(program.id, {
       circular_rounds: parseInt(input.value, 10),
     });
     form.close();
     haptic('success');
     reload();
-  };
+  });
 }
 
 
@@ -470,7 +476,7 @@ function editSets(exercise, reload) {
     };
   });
 
-  form.node.querySelector('#save').onclick = async () => {
+  act(form.node.querySelector('#save'), async () => {
     await api.exercises.update(exercise.id, {
       sets: parseInt(field('sets').value, 10),
       reps: parseInt(field('reps').value, 10),
@@ -480,5 +486,5 @@ function editSets(exercise, reload) {
     form.close();
     haptic('success');
     reload();
-  };
+  });
 }

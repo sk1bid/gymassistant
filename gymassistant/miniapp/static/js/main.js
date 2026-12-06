@@ -11,6 +11,7 @@ import { route, start } from './router.js';
 import * as rest from './rest.js';
 import * as swipe from './swipe.js';
 import { ready } from './tg.js';
+import { toast } from './ui.js';
 
 import { homeScreen } from './screens/home.js';
 import { workoutScreen } from './screens/workout.js';
@@ -21,6 +22,15 @@ import { historyScreen, profileScreen, progressScreen, recordsScreen, sessionScr
 import { notificationsScreen } from './screens/settings.js';
 
 ready();
+
+// Последняя страховка: ошибка, которую никто не поймал, не должна пропадать молча —
+// иначе нажатие «ничего не делает», и человек не знает, повторять или нет.
+window.addEventListener('unhandledrejection', (event) => {
+  const message = event.reason?.message;
+  // Ошибки SDK Telegram (повторный попап и т. п.) — не про действие пользователя.
+  if (!message || /WebApp/.test(message)) return;
+  toast(message);
+});
 
 route('/', homeScreen);
 

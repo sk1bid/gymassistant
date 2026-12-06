@@ -7,7 +7,22 @@
 <script src="https://telegram.org/js/telegram-web-app.js?58"></script>
 <!-- Пути относительные, а не от корня: снаружи приложение живёт на подпути
      https://sk1bid.ru/gym/, и «/styles.css» ушёл бы мимо — в корень домена. -->
-<link rel="stylesheet" href="styles.css">
+<!-- Тема — до первой отрисовки, иначе тёмная схема мигает светлой, пока грузятся
+     модули. Логика та же, что в tg.js: внутри Telegram — схема клиента, иначе —
+     системная настройка. -->
+<script>
+  (function () {
+    var w = window.Telegram && window.Telegram.WebApp;
+    var inTg = w && w.initData && w.platform !== 'unknown';
+    // ?theme=dark|light — только для отладки в браузере; внутри Telegram решает клиент.
+    var forced = new URLSearchParams(location.search).get('theme');
+    var dark = inTg ? w.colorScheme === 'dark'
+                    : forced ? forced === 'dark'
+                    : window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  })();
+</script>
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <!-- Экраны рисует JS, разметки в HTML нет.
@@ -77,6 +92,6 @@
        дальше Telegram ревалидирует их по ETag сам, поэтому повседневные правки видны
        БЕЗ бампа. Значение должно совпадать с ?v в MINIAPP_URL. Менять только для
        принудительного жёсткого сброса кэша у всех клиентов. -->
-  <script type="module" src="js/main.js?v=3"></script>
+  <script type="module" src="js/main.js?v=5"></script>
 </body>
 </html>

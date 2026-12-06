@@ -132,7 +132,7 @@ function activeBlock(data) {
     <div class="overline flush">тренировка идёт</div>
     <h1>${escape(day ? day.day_of_week : 'Тренировка')}</h1>
     <p class="subtitle">
-      ${active.total ? `${active.done} из ${active.total} подходов` : ''}
+      ${active.total ? progressLine(active) : ''}
       ${elsewhere ? ` · сегодня ${escape(data.today_name.toLowerCase())}` : ''}
     </p>
 
@@ -230,6 +230,17 @@ function todayBlock(data) {
  * противоречием, только если вчитываться, а пояснение «держится до конца недели»
  * стоило второй строки и объясняло механику вместо того, чтобы показывать факт.
  */
+/**
+ * «3 из 12 подходов» — только поднятое. Пропущенный подход двигает план, но
+ * сделанным не является, поэтому идёт отдельной оговоркой, а не в счёт.
+ */
+function progressLine(active) {
+  const skipped = active.skipped || 0;
+  const lifted = active.done - skipped;
+  return `${lifted} из ${active.total} подходов`
+    + (skipped ? ` · ${plural(skipped, 'пропущен', 'пропущено', 'пропущено')}` : '');
+}
+
 function weeklyCard(week) {
   if (!week || !week.goal) return '';
 
@@ -237,7 +248,6 @@ function weeklyCard(week) {
   const short = Math.max(0, week.goal - week.done);
   const ahead = Number.isInteger(week.left) ? week.left : short;
   const ask = Math.min(short, ahead);
-
   const R = 23;
   const C = 2 * Math.PI * R;
   const done = Math.min(week.done, week.goal);
@@ -246,7 +256,7 @@ function weeklyCard(week) {
   const streak = week.streak >= 2
     ? `<div class="streak${met ? ' on' : ''}">${ICON.flame}
          Серия: ${plural(week.streak, 'неделя', 'недели', 'недель')}</div>`
-    : (met ? '' : '<div class="hint mt-1">до цели недели</div>');
+    : (met || !ask ? '' : '<div class="hint mt-1">до цели недели</div>');
 
   return `
     <div class="week-card mt-4">
@@ -262,7 +272,10 @@ function weeklyCard(week) {
         <div class="overline flush">эта неделя</div>
         <div class="lead">${met ? 'Цель недели закрыта'
           : ask > 0 ? `Ещё ${plural(ask, 'тренировка', 'тренировки', 'тренировок')}`
-          : 'План недели позади'}</div>
+          // Цель не закрыта, а тренировочных дней впереди нет. Раньше тут стояло
+          // «План недели позади» — и читалось как «выполнено» рядом с кольцом 2/3.
+          // Не укоряем и не врём: кольцо показывает факт, строка — что дальше.
+          : 'Новая неделя — с понедельника'}</div>
         ${streak}
       </div>
     </div>

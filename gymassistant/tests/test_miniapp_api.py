@@ -485,6 +485,28 @@ async def test_skipped_set_advances_the_plan(client: httpx.AsyncClient):
 
 
 @pytest.mark.anyio
+async def test_home_counts_skipped_apart_from_lifted(client: httpx.AsyncClient):
+    """
+    Главная пишет «N из M подходов» про поднятое: пропуск двигает план, но сделанным
+    не считается — сервер отдаёт его отдельно, рядом с общим счётом плана.
+    """
+    day, added = await _day_with(client, "Счёт на главной")
+    state = (await client.post("/api/training/start", json={"training_day_id": day})).json()
+    session_id = state["session_id"]
+
+    await client.post("/api/training/skip", json={
+        "session_id": session_id, "exercise_id": added[0]["id"],
+    })
+    await client.post("/api/training/set", json={
+        "session_id": session_id, "exercise_id": added[0]["id"], "weight": 40, "reps": 8,
+    })
+
+    active = (await client.get("/api/bootstrap")).json()["active"]
+    assert active["done"] == 2          # план сдвинулся на два шага
+    assert active["skipped"] == 1       # один из них — пропуск
+
+
+@pytest.mark.anyio
 async def test_skipped_sets_stay_out_of_statistics(client: httpx.AsyncClient):
     """
     Пропущенное двигает план, но не идёт ни в объём, ни в рекорды, ни в «прошлый раз».

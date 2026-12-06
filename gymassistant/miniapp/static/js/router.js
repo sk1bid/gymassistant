@@ -7,7 +7,7 @@
  */
 import * as nav from './nav.js';
 import { backButton, mainButton } from './tg.js';
-import { errorScreen, loading, setTransition, withPane } from './ui.js';
+import { errorScreen, loading, renderCount, setTransition, toast, withPane } from './ui.js';
 
 const routes = [];
 
@@ -150,12 +150,16 @@ async function handle() {
   setTransition(direction);
 
   const stale = () => token !== current;
+  const paintedBefore = renderCount();
 
   try {
     await found.screen(found.params, stale);
   } catch (error) {
     if (stale()) return;
-    errorScreen(error.message, handle);
+    // Экран уже нарисован из кэша, упал только свежий запрос: что известно —
+    // оставляем. В зале с плохим интернетом вчерашнее расписание полезнее ошибки.
+    if (renderCount() !== paintedBefore) toast(error.message);
+    else errorScreen(error.message, handle);
   } finally {
     clearTimeout(spinner);
   }

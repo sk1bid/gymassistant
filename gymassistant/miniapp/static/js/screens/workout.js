@@ -14,8 +14,10 @@
 import { api } from './../api.js';
 import { go } from './../router.js';
 import * as rest from './../rest.js';
-import { alert, confirm, haptic, mainButton, mainButtonProgress } from './../tg.js';
-import { clock, escape, on, onAction, onAll, plural, render, sheet, volume, weight } from './../ui.js';
+import { confirm, haptic, mainButton, mainButtonProgress } from './../tg.js';
+import {
+  act, clock, escape, fieldError, on, onAction, onAll, plural, q, render, run, sheet, toast, volume, weight,
+} from './../ui.js';
 
 let state = null;
 let unsubscribe = null;
@@ -98,7 +100,7 @@ function drawEntry() {
     draw();
   });
   on('#skip', 'click', skip);
-  on('#finish', 'click', finish);
+  act(q('#finish'), finish);
 
   mainButton('Записать подход', submitSet);
   redrawDeltas();
@@ -343,7 +345,7 @@ function skipLabel() {
 
 async function skip() {
   if (remaining() > 1) return skipSheet();
-  await sendSkip(false);
+  await run(q('#skip'), () => sendSkip(false));
 }
 
 async function sendSkip(whole, form) {
@@ -351,8 +353,8 @@ async function sendSkip(whole, form) {
     state = await api.training.skip(state.session_id, state.current.exercise.id, whole);
   } catch (error) {
     form?.close();
-    haptic('error');
-    return alert(`Не удалось: ${error.message}`);
+    toast(`Не удалось пропустить: ${error.message}`);
+    return;
   }
 
   form?.close();
@@ -377,8 +379,8 @@ function skipSheet() {
     </p>
   `);
 
-  form.node.querySelector('#skip-one').onclick = () => sendSkip(false, form);
-  form.node.querySelector('#skip-all').onclick = () => sendSkip(true, form);
+  act(form.node.querySelector('#skip-one'), () => sendSkip(false, form));
+  act(form.node.querySelector('#skip-all'), () => sendSkip(true, form));
 }
 
 /**
@@ -506,31 +508,38 @@ function drawRest() {
   const C = 2 * Math.PI * R;
 
   render(`
-    <div class="overline flush center">отдых</div>
+    <div class="rest-screen">
+      <div class="rest-top">
+        <div class="overline flush center">отдых</div>
 
-    <div class="ring">
-      <svg width="168" height="168">
-        <circle class="bg" cx="84" cy="84" r="${R}"></circle>
-        <circle class="fg" id="arc" cx="84" cy="84" r="${R}"
-                stroke-dasharray="${C}" stroke-dashoffset="0"></circle>
-      </svg>
-      <div class="clock" id="clock">${clock(rest.secondsLeft())}</div>
-    </div>
+        <div class="ring" role="timer" aria-label="Осталось отдыха">
+          <svg viewBox="0 0 168 168" aria-hidden="true">
+            <circle class="bg" cx="84" cy="84" r="${R}"></circle>
+            <circle class="fg" id="arc" cx="84" cy="84" r="${R}"
+                    stroke-dasharray="${C}" stroke-dashoffset="0"></circle>
+          </svg>
+          <div class="clock" id="clock">${clock(rest.secondsLeft())}</div>
+        </div>
 
-    ${next ? `
-      <div class="card accent center">
-        <div class="overline flush">дальше</div>
-        <div class="lead mt-1">${escape(next.exercise.name)}</div>
-        <div class="hint">подход ${next.set_number} из ${next.total_sets}</div>
+        ${next ? `
+          <div class="rest-next">
+            <div class="hint">Дальше</div>
+            <div class="lead">${escape(next.exercise.name)}</div>
+            <div class="hint">подход ${next.set_number} из ${next.total_sets}</div>
+          </div>
+        ` : ''}
       </div>
-    ` : ''}
 
-    <button class="btn mt-4" id="skip">Закончить отдых</button>
-    <button class="btn outlined mt-2" id="add-minute">+1 минута</button>
-
-    <p class="hint center mt-4">
-      Можно закрыть приложение — бот напомнит в чате, когда отдых кончится.
-    </p>
+      <!-- Кнопки — в нижней трети: телефон в зале держат одной рукой, и до верха
+           экрана большой палец не достаёт. -->
+      <div class="rest-actions">
+        <p class="hint center">
+          Можно закрыть приложение — бот напомнит в чате, когда отдых кончится.
+        </p>
+        <button class="btn outlined" id="add-minute">+1 минута</button>
+        <button class="btn" id="skip">Закончить отдых</button>
+      </div>
+    </div>
   `);
 
   mainButton(null, null);
@@ -553,12 +562,13 @@ function drawRest() {
     if (left <= 0) draw();   // отдых кончился — обратно к вводу подхода
   });
 
+  // Явное «Закончить» — единственное место, где зовётся /api/rest/stop.
   on('#skip', 'click', async () => {
     await rest.stop();
     draw();
   });
 
-  on('#add-minute', 'click', async () => {
+  act(q('#add-minute'), async () => {
     haptic('light');
     const { rest: updated } = await api.rest.start(
       rest.secondsLeft() + 60,
@@ -587,11 +597,26 @@ function drawFinished() {
       <div class="hint mt-1">${headline[1]}</div>
     </div>
     <p class="hint center">${plural(done.length, 'подход', 'подхода', 'подходов')}</p>
-    <button class="btn mt-4" id="finish">Завершить</button>
   `);
 
-  mainButton('Завершить', finish);
-  on('#finish', 'click', finish);
+  // Одна кнопка вместо двух: раньше «Завершить» стояло и в разметке, и в главной
+  // кнопке Telegram прямо под ней. Главная — в зоне большого пальца и на своём месте.
+  mainButton('Завершить', finishOnce);
+}
+
+/** Главная кнопка Telegram не блокируется сама — держим флаг, чтобы двойной тап не слал два запроса. */
+let busy = false;
+
+async function finishOnce() {
+  if (busy) return;
+  busy = true;
+  mainButtonProgress(true);
+  try {
+    await run(null, finish);
+  } finally {
+    busy = false;
+    mainButtonProgress(false);
+  }
 }
 
 /* ---------------------------------------------------------------- действия */
@@ -662,18 +687,23 @@ function delta(id, diff, format) {
 }
 
 async function submitSet() {
+  if (busy) return;
+
   // Пояс не надет — поля нет, и подход пишется нулевым весом: в объём и рекорды
   // он не идёт, а план двигает наравне с остальными.
-  const entered = showsWeight() ? parseFloat(document.getElementById('weight').value) : 0;
+  const weightInput = document.getElementById('weight');
+  const repsInput = document.getElementById('reps');
+  const entered = showsWeight() ? parseFloat(weightInput.value) : 0;
   // В базе всегда килограммы: на блоке набрали блоки — переводим здесь, чтобы
   // объём, рекорды и графики жили в одной единице со всеми остальными снарядами.
   const weightValue = blocks() ? toKg(entered) : entered;
-  const repsValue = parseInt(document.getElementById('reps').value, 10);
+  const repsValue = parseInt(repsInput.value, 10);
 
-  if (!(weightValue >= 0) || !(repsValue >= 1)) {
-    return alert(showsWeight() ? 'Проверьте вес и повторения' : 'Проверьте повторения');
-  }
+  const ok = (showsWeight() ? fieldError(weightInput, weightValue >= 0 ? '' : 'Введите вес') : true)
+    & fieldError(repsInput, repsValue >= 1 ? '' : 'Минимум 1 повторение');
+  if (!ok) return;
 
+  busy = true;
   mainButtonProgress(true);
   try {
     state = await api.training.addSet({
@@ -687,9 +717,9 @@ async function submitSet() {
     rest.sync(state.rest);   // сервер уже поставил отдых — просто отображаем
     draw();
   } catch (error) {
-    haptic('error');
-    alert(`Не записалось: ${error.message}`);
+    toast(`Не записалось: ${error.message}`);
   } finally {
+    busy = false;
     mainButtonProgress(false);
   }
 }
@@ -718,37 +748,45 @@ function bindSetRows() {
            «забыл записать блин на поясе»; спрятать поле значило бы оставить это
            без выхода. Пустой ноль на планке дешевле тупика на подтягиваниях. -->
       <div class="field">
-        <label>${blocks() ? 'Блоки' : (bodyweight() ? 'Доп. вес, кг' : 'Вес, кг')}</label>
+        <label for="edit-weight">${blocks() ? 'Блоки' : (bodyweight() ? 'Доп. вес, кг' : 'Вес, кг')}</label>
         <input type="number" id="edit-weight"
                inputmode="${blocks() ? 'numeric' : 'decimal'}"
                step="${blocks() ? 1 : step()}"
                value="${blocks() ? toBlocks(currentWeight) : weight(currentWeight)}">
       </div>
       <div class="field">
-        <label>Повторения</label>
+        <label for="edit-reps">Повторения</label>
         <input type="number" id="edit-reps" inputmode="numeric" value="${currentReps}">
       </div>
       <button class="btn" id="save">Сохранить</button>
       <button class="btn danger mt-2" id="remove">Удалить подход</button>
     `);
 
-    form.node.querySelector('#save').onclick = async () => {
-      const entered = parseFloat(form.node.querySelector('#edit-weight').value) || 0;
+    act(form.node.querySelector('#save'), async () => {
+      const weightInput = form.node.querySelector('#edit-weight');
+      const repsInput = form.node.querySelector('#edit-reps');
+      const entered = parseFloat(weightInput.value) || 0;
       const newWeight = blocks() ? toKg(entered) : entered;
-      const newReps = parseInt(form.node.querySelector('#edit-reps').value, 10);
+      const newReps = parseInt(repsInput.value, 10);
+
+      const ok = fieldError(weightInput, newWeight >= 0 ? '' : 'Вес не может быть отрицательным')
+        & fieldError(repsInput, newReps >= 1 ? '' : 'Минимум 1 повторение');
+      if (!ok) return;
 
       state = await api.training.editSet(id, newWeight, newReps);
       form.close();
       haptic('success');
       draw();
-    };
+    });
 
-    form.node.querySelector('#remove').onclick = async () => {
+    // Удаление необратимо — в отличие от пропуска, поэтому спрашиваем.
+    act(form.node.querySelector('#remove'), async () => {
+      if (!await confirm('Удалить подход? Его придётся записать заново.')) return;
       state = await api.training.deleteSet(id);
       form.close();
       haptic('warning');
       draw();
-    };
+    });
   });
 }
 

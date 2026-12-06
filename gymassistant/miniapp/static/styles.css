@@ -80,54 +80,35 @@
   --sp-6: 24px;
   --sp-8: 32px;
 
+  /*
+    Шкала шрифтов — шесть ступеней вместо двенадцати разных кеглей по файлу.
+    Мельче 12 px в приложении ничего нет: в зале телефон держат на вытянутой руке.
+  */
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-md: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 26px;
+  --fs-display: 40px;
+
+  /* Минимальная цель касания. */
+  --tap: 48px;
+
+  /* Высота плашки отдыха: по ней списки и липкие панели отступают снизу. */
+  --rest-h: 72px;
+
   --dur-fast: .1s;
   --dur-base: .2s;
   --ease: cubic-bezier(.2, 0, 0, 1);
+  --ease-emph: cubic-bezier(.05, .7, .1, 1);
 }
 
 /*
-  Тёмная схема. Берётся по системной настройке, а внутри Telegram — по схеме клиента:
-  tg.js ставит data-theme на <html>, и он перебивает media-запрос в обе стороны
-  (клиент может быть тёмным на светлой системе и наоборот).
+  Тёмная схема. Атрибут data-theme ставится ВСЕГДА: внутри Telegram — по схеме
+  клиента, в браузере — по системной настройке (инлайн-скрипт в <head> до первой
+  отрисовки и tg.js после). Поэтому палитра описана один раз, без дубля в
+  @media (prefers-color-scheme) — два одинаковых списка рано или поздно разъезжаются.
 */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { color-scheme: dark; }
-  :root:not([data-theme="light"]) {
-    --primary:               #8BD4AB;
-    --on-primary:            #003921;
-    --primary-container:     #005234;
-    --on-primary-container:  #A7F0C6;
-
-    --secondary-container:   #384B3C;
-    --on-secondary-container: #D2E8D5;
-
-
-    --error:                 #FFB4AB;
-    --on-error:              #690005;
-    --error-container:       #93000A;
-    --on-error-container:    #FFDAD6;
-
-    --surface:               #0C120D;
-    --surface-container-low: #131A14;
-    --surface-container:     #171D18;
-    --surface-container-high: #1F251F;
-    --surface-container-highest: #2A312B;
-
-    --on-surface:            #DDE5DC;
-    --on-surface-variant:    #C0C9C0;
-    --outline:               #8A938B;
-    --outline-variant:       #3F4941;
-
-    --chart-2:               #A5CCDF;
-    --heat-0:                #1F251F;
-    --heat-1:                #14432F;
-    --heat-2:                #1E6544;
-    --heat-3:                #4E9B74;
-    --heat-4:                #8BD4AB;
-    --scrim:                 rgba(0, 0, 0, .6);
-  }
-}
-
 :root[data-theme="dark"] {
   color-scheme: dark;
 
@@ -179,18 +160,36 @@ body {
   margin: 0;
   /* По горизонтали полей нет: они на .screen. Иначе соседняя панель, стоящая
      на left:100%, разъезжалась бы с текущей ровно на два поля. */
-  padding: var(--sp-4) 0 calc(var(--sp-8) + env(safe-area-inset-bottom));
+  padding: calc(var(--sp-4) + var(--tg-inset-top, 0px)) 0 calc(var(--sp-8) + env(safe-area-inset-bottom));
   font: 400 16px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
   background: var(--surface);
   color: var(--on-surface);
   overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
+  /* Долгое нажатие не выделяет подписи кнопок и не открывает меню ссылки —
+     так ведёт себя нативное приложение, а не страница. */
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
+}
+input, textarea, select { -webkit-user-select: text; user-select: text; }
+
+/* Фокус с клавиатуры виден всегда; у полей его показывает рамка (см. ниже). */
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.sheet:focus { outline: 0; }
+
+/* Скрыто глазами, но остаётся в дереве доступности и в порядке Tab. */
+.visually-hidden, .switch input, .pick input {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  opacity: 0; overflow: hidden; clip: rect(0 0 0 0); pointer-events: none;
 }
 
 .hidden { display: none !important; }
 
 #viewport { position: relative; }
-.screen { padding: 0 var(--sp-4); }
+.screen {
+  padding: 0 max(var(--sp-4), env(safe-area-inset-right)) 0 max(var(--sp-4), env(safe-area-inset-left));
+}
 
 /*
   Режим свайпа.
@@ -228,6 +227,17 @@ body.with-nav {
   padding-bottom: calc(var(--nav-h) + var(--sp-4) + env(safe-area-inset-bottom));
 }
 
+/* Плашка отдыха видна — под ней тоже должно быть место, иначе она закрывает
+   последнюю строку списка. */
+body.with-nav.resting {
+  padding-bottom: calc(var(--nav-h) + var(--rest-h) + var(--sp-6) + env(safe-area-inset-bottom));
+}
+
+/* Своя главная кнопка вне Telegram (tg.js) — место под неё снизу. */
+body.with-main {
+  padding-bottom: calc(var(--tap) + var(--sp-8) + env(safe-area-inset-bottom));
+}
+
 /* ---------------------------------------------------------------- типографика */
 
 /*
@@ -236,39 +246,45 @@ body.with-nav {
 */
 
 h1 {
-  font-size: 26px; font-weight: 600; line-height: 1.15;
+  font-size: var(--fs-xl); font-weight: 600; line-height: 1.15;
   letter-spacing: -.015em; margin: var(--sp-1) 0 var(--sp-2);
 }
 
-h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-1); }
+h2 { font-size: var(--fs-lg); font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-1); }
 
 /* Подпись под заголовком экрана. Была инлайновым margin:-8px 0 16px 4px в пяти местах. */
 .subtitle {
-  color: var(--on-surface-variant); font-size: 14px;
+  color: var(--on-surface-variant); font-size: var(--fs-sm);
   margin: 0 0 var(--sp-4);
 }
 
 /* Надзаголовок: «сегодня», «записано», «план». */
+/*
+  Без капители: заглавные с разрядкой над каждым блоком делали из экрана анкету.
+  Подпись держится весом и цветом, а первая буква поднимается сама — в разметке
+  надписи бывают со строчной («подход 2 из 3»).
+*/
 .section-title,
 .overline {
-  font-size: 11px; font-weight: 600; line-height: 1.3;
-  text-transform: uppercase; letter-spacing: .09em;
-  color: var(--outline);
-  margin: var(--sp-5) 0 var(--sp-2);
+  font-size: var(--fs-sm); font-weight: 600; line-height: 1.3;
+  color: var(--on-surface-variant);
+  margin: var(--sp-6) 0 var(--sp-2);
 }
+.overline { font-weight: 500; }
+.section-title::first-letter, .overline::first-letter { text-transform: uppercase; }
 .section-title:first-child, .overline.flush { margin-top: 0; }
 
-.hint  { color: var(--on-surface-variant); font-size: 14px; }
+.hint  { color: var(--on-surface-variant); font-size: var(--fs-sm); }
 .muted { color: var(--on-surface-variant); }
 
 /* Первая строка блока — имя упражнения, название дня: заметнее текста, тише h2. */
-.lead { font-size: 16px; font-weight: 500; }
+.lead { font-size: var(--fs-md); font-weight: 500; }
 
 /* Цифры: моноширинные позиции, иначе счётчик дёргается на каждом тике. */
 .num { font-variant-numeric: tabular-nums; }
 
 .display {
-  font-size: 40px; font-weight: 600; line-height: 1;
+  font-size: var(--fs-display); font-weight: 600; line-height: 1;
   letter-spacing: -.025em; font-variant-numeric: tabular-nums;
 }
 
@@ -322,7 +338,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
   border-bottom: 1px solid var(--outline-variant);
 }
 .ex-line:last-child { border-bottom: 0; }
-.ex-line .name { font-size: 15px; }
+.ex-line .name { font-size: var(--fs-md); }
 
 /* Значок круговой — приглушённый маркер, а не акцент; колонка держит отступ, даже
    когда упражнение не круговое, чтобы имена стояли ровно. */
@@ -331,7 +347,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
   color: var(--outline);
 }
 .ex-line .num.sets {
-  font-size: 15px; color: var(--on-surface-variant); font-weight: 400;
+  font-size: var(--fs-md); color: var(--on-surface-variant); font-weight: 400;
 }
 
 /* Первая строка — ближайшее упражнение: единственное выделение в карточке. */
@@ -342,7 +358,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 }
 .ex-line.next .lead { display: block; }
 .ex-line.next .num.sets { color: var(--on-surface); font-weight: 600; }
-.overline.tiny { display: block; font-size: 10px; margin: 0; }
+.overline.tiny { display: block; font-size: var(--fs-xs); margin: 0; }
 
 /*
   Пропущенный день — тихая строка с текстовым действием, а не карточка с кнопкой.
@@ -352,7 +368,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
   display: flex; align-items: center; gap: var(--sp-3);
   width: 100%; text-align: left; background: transparent;
   padding: var(--sp-2) var(--sp-1);
-  color: var(--on-surface-variant); font-size: 14px;
+  color: var(--on-surface-variant); font-size: var(--fs-sm);
   transition: opacity var(--dur-fast) var(--ease);
 }
 .missed-row:active { opacity: .6; }
@@ -360,6 +376,17 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 .missed-row .grow { flex: 1; min-width: 0; }
 .missed-row b { font-weight: 500; color: var(--on-surface); }
 .missed-row .do { color: var(--primary); font-weight: 500; white-space: nowrap; }
+
+/* Активная программа в шапке расписания: строка-кнопка, ведущая к списку программ. */
+.program-switch {
+  display: flex; align-items: center; gap: var(--sp-3);
+  width: 100%; min-height: var(--tap); margin: 0 0 var(--sp-3);
+  padding: var(--sp-2) var(--sp-1); text-align: left;
+  background: transparent; color: var(--on-surface-variant); font-size: var(--fs-sm);
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.program-switch:active { opacity: .6; }
+.program-switch .do { color: var(--primary); font-weight: 500; white-space: nowrap; }
 
 /*
   Недельная цель и серия — мотивационная сводка внизу главной. Кольцо перекликается
@@ -382,7 +409,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 .week-ring .label {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 15px; font-weight: 600; color: var(--on-surface);
+  font-size: var(--fs-md); font-weight: 600; color: var(--on-surface);
   font-variant-numeric: tabular-nums;
 }
 .week-ring .label svg { color: var(--primary); }
@@ -390,7 +417,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 /* Серия недель — тихой строкой; при закрытой цели уходит в акцент (награда). */
 .streak {
   display: flex; align-items: center; gap: 5px;
-  margin-top: 5px; font-size: 13px; color: var(--on-surface-variant);
+  margin-top: 5px; font-size: var(--fs-sm); color: var(--on-surface-variant);
 }
 .streak svg { color: var(--outline); flex: 0 0 auto; }
 .streak.on, .streak.on svg { color: var(--primary); }
@@ -398,7 +425,7 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 
 .center-screen {
   display: flex; align-items: center; justify-content: center;
-  min-height: 60vh;
+  min-height: 60vh; min-height: 60dvh;
 }
 
 .row {
@@ -426,15 +453,16 @@ h2 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0 0 var(--sp-
 
 /* ---------------------------------------------------------------- кнопки */
 
-button { font: inherit; border: 0; cursor: pointer; color: inherit; }
+button { font: inherit; border: 0; cursor: pointer; color: inherit; touch-action: manipulation; }
 
 /* M3 filled button: заливка primary, форма — стадион. */
 .btn {
+  min-height: var(--tap);
   display: flex; align-items: center; justify-content: center; gap: var(--sp-2);
   width: 100%; padding: 15px var(--sp-6);
   border-radius: var(--shape-full);
   background: var(--primary); color: var(--on-primary);
-  font-size: 15px; font-weight: 500; letter-spacing: .01em;
+  font-size: var(--fs-md); font-weight: 500; letter-spacing: .01em;
   transition: transform var(--dur-fast) var(--ease), opacity var(--dur-base);
 }
 .btn:active { transform: scale(.98); }
@@ -483,7 +511,7 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
   background: transparent; color: var(--on-surface-variant); font-weight: 400;
 }
 
-.btn.small { padding: 10px var(--sp-4); font-size: 14px; width: auto; }
+.btn.small { padding: 10px var(--sp-4); font-size: var(--fs-sm); width: auto; min-height: var(--tap); }
 
 /* Ряд-ссылка. Без карточки: разделителя достаточно, чтобы отделить строки. */
 .list-item {
@@ -496,9 +524,9 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
 .list-item:last-of-type { border-bottom: 0; }
 .list-item:active { background: var(--surface-container); }
 .list-item .grow { flex: 1; min-width: 0; }
-.list-item .title { font-weight: 500; font-size: 15px; }
-.list-item .sub   { font-size: 13px; color: var(--on-surface-variant); }
-.list-item .chev  { color: var(--outline); font-size: 20px; }
+.list-item .title { font-weight: 500; font-size: var(--fs-md); }
+.list-item .sub   { font-size: var(--fs-sm); color: var(--on-surface-variant); }
+.list-item .chev  { color: var(--outline); font-size: var(--fs-lg); }
 
 /* Вариант в карточке — для списков, где строка кликается целиком. */
 .list-item.boxed {
@@ -519,24 +547,24 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
 .ex-row:last-of-type { border-bottom: 0; }
 
 .ex-main {
-  flex: 1; min-width: 0; text-align: left;
+  flex: 1; min-width: 0; text-align: left; min-height: 56px;
   background: transparent; padding: var(--sp-3) var(--sp-1);
 }
-.ex-main .title { font-weight: 500; font-size: 15px; }
-.ex-main .sub   { font-size: 13px; color: var(--on-surface-variant); }
+.ex-main .title { font-weight: 500; font-size: var(--fs-md); }
+.ex-main .sub   { font-size: var(--fs-sm); color: var(--on-surface-variant); }
 
 .icon-btn {
-  flex: 0 0 36px; height: 36px; border-radius: var(--shape-sm);
+  flex: 0 0 var(--tap); height: var(--tap); border-radius: var(--shape-md);
   display: flex; align-items: center; justify-content: center;
   background: var(--surface-container-high); color: var(--on-surface-variant);
-  font-size: 16px;
+  font-size: var(--fs-md);
   transition: transform var(--dur-fast) var(--ease);
 }
 .icon-btn:active { transform: scale(.92); }
 .icon-btn:disabled { opacity: .3; }
 
 .pill {
-  display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.4;
+  display: inline-block; font-size: var(--fs-xs); font-weight: 600; line-height: 1.4;
   padding: 3px 9px; border-radius: var(--shape-sm);
   background: var(--surface-container-high); color: var(--on-surface-variant);
 }
@@ -562,7 +590,7 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
   /* 52 ≥ 48: минимальная цель касания. Ниже опускаться нельзя даже ради компактности. */
   flex: 0 0 52px; height: 52px; border-radius: var(--shape-md);
   background: var(--surface-container-high); color: var(--on-surface-variant);
-  font-size: 24px; font-weight: 500;
+  font-size: var(--fs-xl); font-weight: 500;
   transition: transform var(--dur-fast) var(--ease);
 }
 .stepper button:active { transform: scale(.92); }
@@ -596,7 +624,7 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
   width: 100%; text-align: center; background: transparent;
   border: 0; border-bottom: 1px solid var(--outline-variant);
   padding: 0 0 3px; border-radius: 0;
-  color: var(--on-surface); font-size: 40px; font-weight: 600;
+  color: var(--on-surface); font-size: var(--fs-display); font-weight: 600;
   letter-spacing: -.025em; font-variant-numeric: tabular-nums;
   -moz-appearance: textfield;
 }
@@ -608,16 +636,16 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
 .stepper .value input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
 .stepper .unit {
-  text-align: center; font-size: 11px; font-weight: 600;
-  text-transform: uppercase; letter-spacing: .08em;
-  color: var(--outline); margin-bottom: 2px;
+  text-align: center; font-size: var(--fs-sm); font-weight: 500;
+  color: var(--on-surface-variant); margin-bottom: 2px;
 }
+.stepper .unit::first-letter { text-transform: uppercase; }
 
 /*
   Кнопка с шагом на лице: «−2.5», «+1». Кегль ниже, чем у голого глифа, — иначе
   число распирает кнопку и начинает спорить с главным числом посередине.
 */
-.stepper button.step { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.stepper button.step { font-size: var(--fs-md); font-weight: 600; letter-spacing: -.01em; }
 
 /*
   Уменьшённый вариант — только для форм настройки (сколько подходов и повторений
@@ -627,11 +655,11 @@ button { font: inherit; border: 0; cursor: pointer; color: inherit; }
   На экране подхода .compact не применяется: см. комментарий выше.
   Кнопки — 48, а не 46: 46 было ниже минимальной цели касания.
 */
-.stepper.compact .value input { font-size: 28px; }
+.stepper.compact .value input { font-size: var(--fs-xl); }
 .stepper.compact button { flex: 0 0 48px; height: 48px; }
 
 .delta {
-  text-align: center; font-size: 13px; font-weight: 500;
+  text-align: center; font-size: var(--fs-sm); font-weight: 500;
   margin-top: var(--sp-1); min-height: 18px;
   color: var(--on-surface-variant);
 }
@@ -650,7 +678,7 @@ input:focus, textarea:focus, select:focus {
 textarea { resize: vertical; min-height: 76px; }
 
 label {
-  display: block; font-size: 13px; color: var(--on-surface-variant);
+  display: block; font-size: var(--fs-sm); color: var(--on-surface-variant);
   margin: 0 0 var(--sp-1) 2px;
 }
 .field { margin-bottom: var(--sp-4); }
@@ -670,8 +698,7 @@ label {
 .switch-card label { margin: 0; }
 
 /* M3 switch: у выключенного трека есть обводка — иначе он теряется на фоне. */
-.switch { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
-.switch input { display: none; }
+.switch { position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .switch .track {
   width: 52px; height: 32px; border-radius: var(--shape-full);
   background: var(--surface-container-highest);
@@ -685,6 +712,9 @@ label {
   transition: transform var(--dur-base) var(--ease), background var(--dur-base) var(--ease),
               width var(--dur-base) var(--ease), height var(--dur-base) var(--ease),
               top var(--dur-base) var(--ease), left var(--dur-base) var(--ease);
+}
+.switch input:focus-visible + .track, .pick input:focus-visible + .box {
+  outline: 2px solid var(--primary); outline-offset: 2px;
 }
 .switch input:checked + .track { background: var(--primary); border-color: var(--primary); }
 .switch input:checked + .track::after {
@@ -714,10 +744,11 @@ label {
 
 /* Поиск по каталогу: одно поле над группами, ищет сразу по всем. */
 .search {
-  width: 100%; margin-bottom: var(--sp-3);
+  width: 100%; margin-bottom: var(--sp-3); min-height: var(--tap);
   padding: var(--sp-3) var(--sp-4);
   background: var(--surface-container); color: var(--on-surface);
-  border: 0; border-radius: var(--shape-full); font-size: 15px;
+  /* 16 px — не ниже: на меньшем кегле iOS приближает страницу при фокусе. */
+  border: 0; border-radius: var(--shape-full); font-size: var(--fs-md);
 }
 .search::placeholder { color: var(--on-surface-variant); }
 .search:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
@@ -732,12 +763,11 @@ label {
   display: flex; align-items: center; gap: var(--sp-3);
   padding: var(--sp-3) 0; margin: 0;
   border-bottom: 1px solid var(--outline-variant);
-  cursor: pointer;
+  cursor: pointer; position: relative; min-height: 56px;
 }
 .pick:last-child { border-bottom: 0; }
-.pick input { display: none; }
-.pick .title { font-weight: 500; font-size: 15px; }
-.pick .sub   { font-size: 13px; color: var(--on-surface-variant); }
+.pick .title { font-weight: 500; font-size: var(--fs-md); }
+.pick .sub   { font-size: var(--fs-sm); color: var(--on-surface-variant); }
 
 .pick .box {
   flex: 0 0 22px; width: 22px; height: 22px;
@@ -769,26 +799,23 @@ label {
   bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--sp-2));
   display: flex; align-items: center; gap: var(--sp-3);
   margin: var(--sp-4) calc(var(--sp-4) * -1) 0;
+  transition: bottom var(--dur-base) var(--ease);
   padding: var(--sp-3) var(--sp-4);
   background: var(--surface-container);
   border-top: 1px solid var(--outline-variant);
 }
 .pick-bar .btn { width: auto; flex: 0 0 auto; margin: 0; }
+/* Во время отдыха плашка стоит там же, где эта панель, — поднимаем панель над ней. */
+body.resting .pick-bar {
+  bottom: calc(var(--nav-h) + var(--rest-h) + var(--sp-4) + env(safe-area-inset-bottom));
+}
 .switch.compact .track { width: 44px; height: 26px; flex: 0 0 44px; }
 .switch.compact .track::after { width: 14px; height: 14px; top: 4px; left: 4px; }
 .switch.compact input:checked + .track::after {
   top: 3px; left: 3px; width: 16px; height: 16px; transform: translateX(18px);
 }
-.switch.compact .lead { font-size: 14px; }
+.switch.compact .lead { font-size: var(--fs-sm); }
 
-/*
-  Круговой блок нарисован блоком.
-
-  Правило «подряд идущие круговые идут в один круг» живёт на сервере (build_plan),
-  а на экране дня круговые стояли обычными строками с одинаковой пилюлей — что их
-  объединяет именно СОСЕДСТВО, понять было неоткуда, хотя перестановка строки
-  меняет структуру тренировки.
-*/
 /*
   Круговой блок нарисован НА СТРОКАХ, а не обёрткой вокруг них.
 
@@ -813,7 +840,7 @@ label {
   display: block; width: 100%; text-align: left;
   padding: var(--sp-2) 0 var(--sp-1) var(--sp-3);
   border-radius: 0 var(--shape-md) 0 0;
-  font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  font-size: var(--fs-sm); font-weight: 600;
   color: var(--primary);
 }
 .circuit-head:active { opacity: .6; }
@@ -828,7 +855,7 @@ label {
 .ex-list { position: relative; }
 
 .handle {
-  flex: 0 0 36px; height: 36px; touch-action: none; cursor: grab;
+  flex: 0 0 var(--tap); height: var(--tap); touch-action: none; cursor: grab;
   display: flex; align-items: center; justify-content: center;
   color: var(--outline);
 }
@@ -853,24 +880,26 @@ body.reordering { user-select: none; -webkit-user-select: none; }
 
 /* Подходы прямо в строке дня: их правят чаще всего остального. */
 .num-btn {
-  flex: 0 0 auto; height: 36px; padding: 0 var(--sp-3);
+  flex: 0 0 auto; height: 40px; padding: 0 var(--sp-3); position: relative;
   border-radius: var(--shape-sm);
   background: var(--surface-container-high); color: var(--on-surface);
-  font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums;
+  font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums;
   transition: transform var(--dur-fast) var(--ease);
 }
 .num-btn:active { transform: scale(.94); }
+/* Видимая кнопка 40 px, цель касания — 48: поле вокруг ловит промах пальца. */
+.num-btn::after { content: ""; position: absolute; inset: -4px 0; }
 
 /* Два степпера в ряд — вес и повторения это пара, а не иерархия. */
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
 
 /* Незаполненный день программы: подпись зовёт, а не рапортует. */
-.list-item .sub.quiet { color: var(--outline); }
+.list-item .sub.quiet { color: var(--on-surface-variant); font-style: italic; }
 
 /* ---------------------------------------------------------------- тренировка */
 
 .exercise-name {
-  font-size: 22px; font-weight: 600; line-height: 1.2;
+  font-size: var(--fs-xl); font-weight: 600; line-height: 1.2;
   letter-spacing: -.015em; margin: var(--sp-1) 0 0;
 }
 
@@ -884,7 +913,7 @@ body.reordering { user-select: none; -webkit-user-select: none; }
   набранные вчетверо крупнее в двадцати пикселях под ней.
 */
 .meta {
-  margin-top: var(--sp-2); font-size: 13px; color: var(--on-surface-variant);
+  margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--on-surface-variant);
 }
 .meta b {
   font-weight: 500; color: var(--on-surface); font-variant-numeric: tabular-nums;
@@ -905,7 +934,7 @@ body.reordering { user-select: none; -webkit-user-select: none; }
 .set-row {
   display: flex; align-items: center; gap: var(--sp-3);
   width: 100%; text-align: left; background: transparent;
-  padding: var(--sp-3) var(--sp-1); font-size: 14px;
+  padding: var(--sp-3) var(--sp-1); font-size: var(--fs-sm);
   color: var(--on-surface-variant);
   border-bottom: 1px solid var(--outline-variant);
   transition: background var(--dur-fast) var(--ease);
@@ -960,14 +989,14 @@ button.set-row:active { background: var(--surface-container); }
   min-height: 48px; padding: var(--sp-2) var(--sp-1);
   border-top: 1px solid var(--outline-variant);
   border-bottom: 1px solid var(--outline-variant);
-  font-size: 15px; font-weight: 500; color: var(--on-surface);
+  font-size: var(--fs-md); font-weight: 500; color: var(--on-surface);
   transition: background var(--dur-fast) var(--ease);
 }
 .fold > summary:active { background: var(--surface-container); }
 .fold > summary::-webkit-details-marker { display: none; }
 .fold > summary .grow { flex: 1; min-width: 0; }
 .fold > summary .sub {
-  font-size: 13px; font-weight: 400; color: var(--on-surface-variant);
+  font-size: var(--fs-sm); font-weight: 400; color: var(--on-surface-variant);
 }
 .fold > summary .chev {
   flex: 0 0 20px; width: 20px; height: 20px; color: var(--on-surface-variant);
@@ -983,24 +1012,24 @@ button.set-row:active { background: var(--surface-container); }
   border-radius: var(--shape-md); padding: var(--sp-3) var(--sp-2);
 }
 .stat .v {
-  font-size: 19px; font-weight: 600;
+  font-size: var(--fs-lg); font-weight: 600;
   letter-spacing: -.02em; font-variant-numeric: tabular-nums;
 }
-.stat .k { font-size: 11px; color: var(--on-surface-variant); margin-top: 2px; }
+.stat .k { font-size: var(--fs-xs); color: var(--on-surface-variant); margin-top: 2px; }
 
 /* Строка «подход / результат» в истории профиля. */
 .set-chip {
   display: flex; align-items: center; justify-content: space-between;
-  padding: var(--sp-2) var(--sp-1); font-size: 14px;
+  padding: var(--sp-2) var(--sp-1); font-size: var(--fs-sm);
   border-bottom: 1px solid var(--outline-variant);
 }
 .set-chip:last-child { border-bottom: 0; }
-.set-chip .n { color: var(--on-surface-variant); font-size: 13px; }
+.set-chip .n { color: var(--on-surface-variant); font-size: var(--fs-sm); }
 .set-chip .v { font-variant-numeric: tabular-nums; }
 
 .plan-item {
   display: flex; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-2) 0; font-size: 14px; color: var(--on-surface-variant);
+  padding: var(--sp-2) 0; font-size: var(--fs-sm); color: var(--on-surface-variant);
   border-bottom: 1px solid var(--outline-variant);
 }
 .plan-item:last-child { border-bottom: 0; }
@@ -1011,16 +1040,35 @@ button.set-row:active { background: var(--surface-container); }
    неверно — насыщенный primary на экране остаётся у одной кнопки. */
 .plan-item .mark { width: 18px; text-align: center; color: var(--outline); }
 
-/* Отдых: кольцо обратного отсчёта. */
-.ring { width: 168px; height: 168px; margin: var(--sp-1) auto var(--sp-4); position: relative; }
-.ring svg { transform: rotate(-90deg); }
+/*
+  Экран отдыха — на всю высоту: кольцо и «дальше» сверху, кнопки прижаты к низу,
+  в зону большого пальца. Телефон в зале держат одной рукой, и до верха экрана
+  палец не достаёт.
+*/
+.rest-screen {
+  display: flex; flex-direction: column; gap: var(--sp-6);
+  min-height: calc(100vh - var(--sp-4) - var(--sp-8) - env(safe-area-inset-bottom) - var(--tg-inset-top, 0px));
+  min-height: calc(100dvh - var(--sp-4) - var(--sp-8) - env(safe-area-inset-bottom) - var(--tg-inset-top, 0px));
+}
+.rest-top { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+.rest-next { text-align: center; }
+.rest-next .lead { font-size: var(--fs-lg); font-weight: 600; margin: 2px 0; }
+.rest-actions { display: flex; flex-direction: column; gap: var(--sp-2); }
+.rest-actions .hint { margin: 0 0 var(--sp-2); }
+
+/* Отдых: кольцо обратного отсчёта — главный элемент экрана, поэтому крупно. */
+.ring {
+  width: min(64vw, 240px); aspect-ratio: 1;
+  margin: var(--sp-3) auto var(--sp-6); position: relative;
+}
+.ring svg { width: 100%; height: 100%; display: block; transform: rotate(-90deg); }
 .ring circle { fill: none; stroke-width: 8; stroke-linecap: round; }
 .ring .bg { stroke: var(--outline-variant); }
 .ring .fg { stroke: var(--primary); transition: stroke-dashoffset 1s linear; }
 .ring .clock {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 38px; font-weight: 600; letter-spacing: -.025em;
+  font-size: 56px; font-weight: 600; letter-spacing: -.03em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1034,27 +1082,39 @@ button.set-row:active { background: var(--surface-container); }
 /* Пока панель навигации на экране, плашка отдыха встаёт над ней, а не под неё. */
 body.with-nav #rest-bar {
   bottom: calc(var(--nav-h) + var(--sp-2) + env(safe-area-inset-bottom));
+  min-height: var(--rest-h);
   display: flex; align-items: center; gap: var(--sp-3);
   padding: var(--sp-3) var(--sp-4); border-radius: var(--shape-lg);
   background: var(--primary-container); color: var(--on-primary-container);
 }
 #rest-bar .grow { flex: 1; }
 #rest-bar .time { font-weight: 600; font-variant-numeric: tabular-nums; }
-#rest-bar .next { font-size: 13px; opacity: .8; }
+#rest-bar .next { font-size: var(--fs-sm); opacity: .8; }
 #rest-bar button {
   background: var(--on-primary-container); color: var(--primary-container);
-  padding: var(--sp-2) var(--sp-3); border-radius: var(--shape-full);
-  font-size: 13px; font-weight: 500;
+  min-height: var(--tap); padding: 0 var(--sp-4); border-radius: var(--shape-full);
+  font-size: var(--fs-sm); font-weight: 500;
 }
 
 /* ---------------------------------------------------------------- график */
 
-.chart { width: 100%; height: auto; display: block; margin-bottom: var(--sp-2); }
+.chart {
+  width: 100%; height: auto; display: block; margin-bottom: var(--sp-2);
+  /* Вертикально страница прокручивается, по горизонтали палец ведёт по точкам. */
+  touch-action: pan-y; cursor: crosshair;
+}
+.chart-readout {
+  font-size: var(--fs-md); font-weight: 600; font-variant-numeric: tabular-nums;
+  margin-bottom: var(--sp-1);
+}
+.chart .cursor { stroke: var(--outline); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .pin { fill: var(--surface); stroke: var(--primary); stroke-width: 2.5; }
+.chart.alt .pin { stroke: var(--chart-2); }
 .chart .line  { fill: none; stroke: var(--primary); stroke-width: 2.5; stroke-linejoin: round; }
 .chart .area  { fill: var(--primary); opacity: .12; }
 .chart .dot   { fill: var(--primary); }
 .chart .grid  { stroke: var(--outline-variant); stroke-width: 1; }
-.chart .label { fill: var(--on-surface-variant); font-size: 9px; }
+.chart .label { fill: var(--on-surface-variant); font-size: var(--fs-xs); }
 
 /* Вторая метрика на своём экране — другим цветом, а не тем же самым. */
 .chart.alt .line { stroke: var(--chart-2); }
@@ -1069,7 +1129,8 @@ body.with-nav #rest-bar {
   display: flex; align-items: flex-end;
 }
 .sheet {
-  width: 100%; max-height: 88vh; overflow-y: auto;
+  width: 100%; max-height: 88vh; max-height: 88dvh; overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface-container-low);
   border-radius: var(--shape-xl) var(--shape-xl) 0 0;
   padding: var(--sp-5) var(--sp-4) calc(var(--sp-6) + env(safe-area-inset-bottom));
@@ -1103,7 +1164,7 @@ body.with-nav #rest-bar {
   display: flex;
   background: var(--surface-container);
   border-top: 1px solid var(--outline-variant);
-  padding: var(--sp-2) 0 calc(var(--sp-2) + env(safe-area-inset-bottom));
+  padding: var(--sp-2) env(safe-area-inset-right) calc(var(--sp-2) + env(safe-area-inset-bottom)) env(safe-area-inset-left);
   --nav-i: 0;
 }
 
@@ -1123,6 +1184,8 @@ body.with-nav #rest-bar {
   position: absolute; top: var(--sp-2); left: 0;
   width: calc(100% / var(--nav-n, 4)); height: 32px; pointer-events: none;
   transform: translate3d(calc(var(--nav-i) * 100%), 0, 0);
+  /* Та же кривая и почти та же длительность, что у смены экрана (ui.js). */
+  transition: transform .28s var(--ease-emph);
 }
 .nav-bubble::before {
   content: ""; position: absolute; top: 0; left: 50%;
@@ -1139,7 +1202,7 @@ body.with-nav #rest-bar {
   position: relative; z-index: 1;   /* поверх пузырька, иначе он закроет иконку */
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   background: transparent; color: var(--on-surface-variant);
-  font-size: 11px; line-height: 1.2; padding: 0;
+  font-size: var(--fs-xs); line-height: 1.2; padding: 0;
 }
 
 .nav .ind {
@@ -1166,16 +1229,24 @@ body.with-nav #rest-bar {
   grid-template-rows: repeat(7, 1fr);
   gap: 3px;
 }
-.heat-grid span {
-  aspect-ratio: 1; border-radius: 2px; background: var(--heat-0);
+.heat-grid > * {
+  aspect-ratio: 1; border-radius: 3px; background: var(--heat-0);
+  padding: 0; min-width: 0;
 }
-.heat-grid span[data-l="1"] { background: var(--heat-1); }
-.heat-grid span[data-l="2"] { background: var(--heat-2); }
-.heat-grid span[data-l="3"] { background: var(--heat-3); }
-.heat-grid span[data-l="4"] { background: var(--heat-4); }
+.heat-grid [data-l="1"] { background: var(--heat-1); }
+.heat-grid [data-l="2"] { background: var(--heat-2); }
+.heat-grid [data-l="3"] { background: var(--heat-3); }
+.heat-grid [data-l="4"] { background: var(--heat-4); }
+
+/* Выбранный тапом день — та же обводка, что у «сегодня», но акцентом. */
+/* Двойное кольцо: просвет цвета фона отделяет обводку от зелёной клетки в любой теме. */
+.heat-grid .picked {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--on-surface);
+  position: relative; z-index: 1;
+}
 
 /* Сегодняшняя клетка обведена — иначе в пустой день её не найти. */
-.heat-grid span.today { box-shadow: 0 0 0 1.5px var(--on-surface); }
+.heat-grid .today { box-shadow: 0 0 0 1.5px var(--on-surface); }
 
 /*
   Дни текущей недели, которые ещё не наступили. Держат форму последней колонки и
@@ -1183,17 +1254,22 @@ body.with-nav #rest-bar {
   заканчивалась одиноким квадратом в верхней строке. Фон прозрачный — заливка
   `--heat-0` означает «отдыхал», а про завтра этого ещё никто не знает.
 */
-.heat-grid span.future { background: transparent; }
+.heat-grid .future { background: transparent; }
 
 .heat-months {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px;
-  font-size: 9px; color: var(--outline); margin-bottom: var(--sp-1);
+  font-size: var(--fs-xs); color: var(--on-surface-variant); margin-bottom: var(--sp-1);
 }
 .heat-months span { white-space: nowrap; overflow: visible; }
 
+.heat-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+  margin-top: var(--sp-2); min-height: 24px;
+}
+.heat-readout { font-size: var(--fs-sm); color: var(--on-surface); font-variant-numeric: tabular-nums; }
 .heat-legend {
-  display: flex; align-items: center; justify-content: flex-end; gap: 3px;
-  font-size: 11px; color: var(--outline); margin-top: var(--sp-2);
+  display: flex; align-items: center; justify-content: flex-end; gap: 3px; flex: 0 0 auto;
+  font-size: var(--fs-xs); color: var(--on-surface-variant);
 }
 .heat-legend i {
   width: 10px; height: 10px; border-radius: 2px; background: var(--heat-0);
@@ -1215,11 +1291,6 @@ body.with-nav #rest-bar {
   какое движение уместно для конкретного перехода.
 */
 
-/* Пузырёк раздела едет по той же кривой и почти столько же, сколько сам экран:
-   разнобой длительностей читается как несогласованность, а не как акцент. */
-/* Переход нужен для обычного НАЖАТИЯ по вкладке. Во время жеста он снимается
-   классом .dragging — там позицию задаёт пружина, кадр за кадром. */
-.nav-bubble { transition: transform .28s cubic-bezier(.05, .7, .1, 1); }
 
 /* Затемнение под шторкой всплывает вместе с ней, а не появляется рывком. */
 .sheet-backdrop { animation: fade-in .2s var(--ease) both; }
@@ -1236,4 +1307,54 @@ body.with-nav #rest-bar {
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
   }
+  /* Спиннер — индикатор, а не украшение: замерший он выглядит как зависание. */
+  .spinner {
+    animation-duration: 1.6s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* ---------------------------------------------------------------- обратная связь */
+
+/*
+  Тост — над навигацией и плашкой отдыха, чтобы не закрывать ни то, ни другое.
+  Ошибка — в error-container: заметно, но без красной заливки на весь экран.
+*/
+.toast {
+  position: fixed; z-index: 120;
+  left: max(var(--sp-4), env(safe-area-inset-left));
+  right: max(var(--sp-4), env(safe-area-inset-right));
+  bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
+  padding: var(--sp-3) var(--sp-4); border-radius: var(--shape-md);
+  background: var(--on-surface); color: var(--surface);
+  font-size: var(--fs-sm); line-height: 1.35;
+  box-shadow: 0 6px 20px rgb(0 0 0 / .2);
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease);
+}
+.toast[data-kind="error"] { background: var(--error-container); color: var(--on-error-container); }
+.toast.show { opacity: 1; transform: none; pointer-events: auto; }
+body.with-nav .toast { bottom: calc(var(--nav-h) + var(--sp-3) + env(safe-area-inset-bottom)); }
+body.with-nav.resting .toast {
+  bottom: calc(var(--nav-h) + var(--rest-h) + var(--sp-4) + env(safe-area-inset-bottom));
+}
+body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-inset-bottom)); }
+
+/* Ошибка поля — прямо под ним, текстом, а не всплывающим окном. */
+.field-error {
+  margin-top: var(--sp-1); font-size: var(--fs-sm); color: var(--error);
+}
+.stepper + .field-error { text-align: center; }
+[aria-invalid="true"] { border-color: var(--error) !important; }
+
+/* Кнопка в процессе запроса — тусклее, но без «мёртвого» вида disabled. */
+.btn[aria-busy="true"] { opacity: .6; }
+
+/* Главная кнопка вне Telegram: та же роль и место, что у MainButton. */
+.main-fallback {
+  position: fixed; z-index: 45;
+  left: max(var(--sp-4), env(safe-area-inset-left));
+  right: max(var(--sp-4), env(safe-area-inset-right));
+  bottom: calc(var(--sp-3) + env(safe-area-inset-bottom));
+  width: auto;
 }

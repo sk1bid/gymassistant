@@ -35,24 +35,48 @@ export function cached(path) {
   return cache.get(path);
 }
 
+/**
+ * Сколько ждать ответа. Без предела слабый Wi-Fi в зале держал спиннер вечно,
+ * а кнопку — заблокированной: человек не мог ни дождаться, ни повторить.
+ */
+const TIMEOUT_MS = 15000;
+
 async function request(method, path, body) {
-  const response = await fetch(new URL(path, BASE), {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Init-Data': initData,
-      // Пояс пользователя — чтобы «сегодня» считалось по его месту, а не по серверу.
-      'X-Timezone': timeZone,
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+
+  let response;
+  try {
+    response = await fetch(new URL(path, BASE), {
+      method,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Init-Data': initData,
+        // Пояс пользователя — чтобы «сегодня» считалось по его месту, а не по серверу.
+        'X-Timezone': timeZone,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    // Сетевые ошибки браузер называет по-английски и по-разному («Failed to
+    // fetch», «Load failed») — показывать это человеку нельзя.
+    throw new Error(error.name === 'AbortError'
+      ? 'Сервер не отвечает. Проверьте интернет и повторите'
+      : 'Нет связи с сервером. Проверьте интернет');
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
     // detail приходит от FastAPI: и от наших HTTPException, и от валидации схем.
-    const detail = typeof data.detail === 'string' ? data.detail : 'ошибка сервера';
-    throw new Error(detail);
+    // Валидация схем шлёт detail списком — его человеку не показываем.
+    const detail = typeof data.detail === 'string'
+      ? data.detail
+      : response.status === 422 ? 'Проверьте введённые значения' : 'Ошибка сервера, повторите';
+    throw new Error(detail.charAt(0).toUpperCase() + detail.slice(1));
   }
 
   if (method === 'GET') {

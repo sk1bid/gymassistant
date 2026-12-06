@@ -11,7 +11,7 @@
  */
 import { api, cached } from './../api.js';
 import { haptic } from './../tg.js';
-import { escape, on, onAll, q, render, same } from './../ui.js';
+import { escape, on, onAll, q, render, same, toast } from './../ui.js';
 
 /**
  * Варианты «напомнить за».
@@ -56,7 +56,7 @@ function paint(data) {
       </label>
     </div>
 
-    <div id="body" class="${s.enabled ? '' : 'off'}">
+    <div id="body" class="mt-5 ${s.enabled ? '' : 'off'}">
       <div class="section-title">Время тренировки</div>
 
       <div class="field">
@@ -116,30 +116,59 @@ function wire(data) {
   const body = q('#body');
   const hint = q('#remind-at');
 
-  // Ответ PATCH — источник правды: сервер отдаёт настройки целиком, включая
-  // пересчитанное время напоминания. Клиент их не досчитывает.
-  const save = async (patch) => {
+  /*
+    Ответ PATCH — источник правды: сервер отдаёт настройки целиком, включая
+    пересчитанное время напоминания. Клиент их не досчитывает.
+
+    Запросы идут строго по очереди: два быстрых тапа по разным тумблерам иначе
+    гонялись бы, и более старый ответ мог лечь поверх свежего. Если запрос не
+    прошёл — контрол возвращается в прежнее положение (revert) и показывается
+    тост: экран не должен показывать настройку, которой на сервере нет.
+  */
+  let queue = Promise.resolve();
+  const save = (patch, revert) => {
     haptic('light');
-    const fresh = await api.notifications.update(patch);
-    data.settings = fresh.settings;
-    if (hint) hint.textContent = remindAt(fresh.settings);
-    return fresh.settings;
+    queue = queue.then(async () => {
+      try {
+        const fresh = await api.notifications.update(patch);
+        data.settings = fresh.settings;
+        if (hint) hint.textContent = remindAt(fresh.settings);
+      } catch (error) {
+        revert();
+        toast(error.message);
+      }
+    });
+    return queue;
   };
 
-  on('#enabled', 'change', async (e) => {
-    const enabled = e.target.checked;
+  on('#enabled', 'change', (e) => {
+    const input = e.target;
+    const enabled = input.checked;
     // Гасим остальное сразу, не дожидаясь сервера: тумблер уже переключился,
     // и экран не должен полсекунды противоречить сам себе.
-    if (body) body.classList.toggle('off', !enabled);
-    await save({ enabled });
+    body?.classList.toggle('off', !enabled);
+    save({ enabled }, () => {
+      input.checked = !enabled;
+      body?.classList.toggle('off', enabled);
+    });
   });
 
   on('#train-at', 'change', (e) => {
+    const input = e.target;
     // Пустое поле — человек стёр время в пикере и не выбрал новое. Слать нечего.
-    if (e.target.value) save({ train_at: e.target.value });
+    if (!input.value) return;
+    const before = data.settings.train_at;
+    save({ train_at: input.value }, () => { input.value = before; });
   });
 
-  on('#lead', 'change', (e) => save({ lead_minutes: Number(e.target.value) }));
+  on('#lead', 'change', (e) => {
+    const input = e.target;
+    const before = data.settings.lead_minutes;
+    save({ lead_minutes: Number(input.value) }, () => { input.value = String(before); });
+  });
 
-  onAll('[data-pref]', 'change', (node) => save({ [node.dataset.pref]: node.checked }));
+  onAll('[data-pref]', 'change', (node) => {
+    const value = node.checked;
+    save({ [node.dataset.pref]: value }, () => { node.checked = !value; });
+  });
 }

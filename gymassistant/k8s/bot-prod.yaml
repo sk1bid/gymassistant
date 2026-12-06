@@ -76,9 +76,9 @@ spec:
           # напрямую — блокировка Telegram на Mini App не распространяется.
           # ?v бампается вместе с выкаткой, которая меняет styles.css: версии в имени
           # файла нет, а вебвью Telegram держит страницу цепко — иначе можно получить
-          # новый JS поверх старой вёрстки. Тест-контур бампает свой (?v=3) отдельно.
+          # новый JS поверх старой вёрстки. Значение совпадает с ?v в index.html (styles.css, main.js).
           - name: MINIAPP_URL
-            value: "https://sk1bid.ru/gym/?v=4"
+            value: "https://sk1bid.ru/gym/?v=5"
       imagePullSecrets:
         - name: ghcr-auth
 ---

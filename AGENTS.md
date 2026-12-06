@@ -53,4 +53,4 @@ kubectl -n monitoring rollout restart deploy/grafana
 - `gymassistant/miniapp/` (`main.py`, `auth.py`, `deps.py`, `ownership.py`, `seed.py`, `routers/`, `static/`) — Mini App backend + SPA
 - `gymassistant/database/` (`models.py`, `engine.py`, `orm_query.py`, `orm_extra.py`, `orm_notify.py`, `orm_health.py`) — БД и ORM
 - `gymassistant/services/` (`clock.py`, `workout.py`, `equipment.py`, `progression.py`, `progress.py`, `notifications.py`, `health_sync.py`) — доменная логика
-- `gymassistant/alembic/` — миграции, `gymassistant/tests/` — 137 тестов, `gymassistant/k8s/` — манифесты k3s
+- `gymassistant/alembic/` — миграции, `gymassistant/tests/` — 148 тестов, `gymassistant/k8s/` — манифесты k3s

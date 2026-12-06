@@ -520,6 +520,48 @@ export function start() {
   document.addEventListener('touchend', onEnd, { passive: true });
   document.addEventListener('touchcancel', onEnd, { passive: true });
 
+  /*
+    Мышь — десктопный Telegram. Отдельной логики жеста нет: события указателя
+    переводятся в вид касания и идут в те же begin/onMove/onEnd. Тач остаётся на
+    touch-событиях — их поведение с прокруткой выверено, и трогать его незачем.
+  */
+  const asTouch = (e, down = true) => ({
+    target: e.target,
+    touches: down ? [{ clientX: e.clientX, clientY: e.clientY }] : [],
+    preventDefault: () => e.preventDefault(),
+  });
+  let mouseDown = false;
+  let mouseSlid = false;
+
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.target.closest?.('input, textarea, select, [data-swipe="off"]')) return;
+    mouseDown = true;
+    mouseSlid = false;
+    begin(asTouch(e), navBar.contains(e.target) ? 'nav' : 'page');
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!mouseDown || e.pointerType !== 'mouse') return;
+    onMove(asTouch(e));
+    if (sliding) mouseSlid = true;
+  });
+  const mouseUp = (e) => {
+    if (!mouseDown || e.pointerType !== 'mouse') return;
+    mouseDown = false;
+    onEnd(asTouch(e, false));
+  };
+  document.addEventListener('pointerup', mouseUp);
+  document.addEventListener('pointercancel', mouseUp);
+
+  // Протащили страницу мышью — отпускание не должно сработать как клик по кнопке,
+  // над которой оказался курсор.
+  document.addEventListener('click', (e) => {
+    if (!mouseSlid) return;
+    mouseSlid = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+
   // Протащили пузырёк — это не нажатие по вкладке. Гасим в фазе перехвата,
   // до собственного обработчика панели.
   navBar.addEventListener('click', (e) => {

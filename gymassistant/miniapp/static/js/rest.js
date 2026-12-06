@@ -12,7 +12,7 @@
  */
 import { api } from './api.js';
 import { haptic } from './tg.js';
-import { clock, escape } from './ui.js';
+import { clock, escape, toast } from './ui.js';
 
 const bar = document.getElementById('rest-bar');
 
@@ -47,7 +47,7 @@ export function sync(rest) {
   if (!rest || rest.left <= 0) {
     left = 0;
     total = 0;
-    bar.classList.add('hidden');
+    showBar(false);
     emit();
     return;
   }
@@ -84,7 +84,7 @@ function stopTicking() {
 function finishLocally() {
   stopTicking();
   left = 0;
-  bar.classList.add('hidden');
+  showBar(false);
   emit();
 }
 
@@ -92,13 +92,15 @@ function finishLocally() {
 export async function stop({ silent = false } = {}) {
   stopTicking();
   left = 0;
-  bar.classList.add('hidden');
+  showBar(false);
   emit();
 
   try {
     await api.rest.stop();
   } catch {
-    // Не достучались — не страшно: таймер всё равно истечёт сам.
+    // Не достучались — таймер всё равно истечёт сам, но бот успеет прислать
+    // пинг в чат. Об этом лучше сказать, чем удивить человека уведомлением.
+    if (!silent) toast('Не удалось остановить таймер — бот может напомнить об отдыхе в чате');
   }
 
   if (!silent) haptic('medium');
@@ -111,14 +113,23 @@ export async function refresh() {
   } catch { /* оффлайн — пусть тикает то, что есть */ }
 }
 
+/**
+ * Плашку видно — body получает класс resting: по нему CSS добавляет снизу место
+ * под плашку, иначе она закрывает последнюю строку списка и кнопки над навигацией.
+ */
+function showBar(visible) {
+  bar.classList.toggle('hidden', !visible);
+  document.body.classList.toggle('resting', visible);
+}
+
 function draw() {
   // На экране тренировки отдых нарисован крупным кольцом — плашка там лишняя.
   if (location.hash.startsWith('#/workout')) {
-    bar.classList.add('hidden');
+    showBar(false);
     return;
   }
 
-  bar.classList.remove('hidden');
+  showBar(true);
   if (!bar.querySelector('#rest-skip') || bar.dataset.nextUp !== nextUp) {
     bar.dataset.nextUp = nextUp;
     bar.innerHTML = `
@@ -126,7 +137,7 @@ function draw() {
         <div class="time">Отдых ${clock(left)}</div>
         ${nextUp ? `<div class="next">Дальше: ${escape(nextUp)}</div>` : ''}
       </div>
-      <button id="rest-skip">Закончить</button>
+      <button id="rest-skip" type="button">Закончить</button>
     `;
     bar.querySelector('#rest-skip').onclick = () => stop();
   } else {

@@ -10,7 +10,7 @@
 import { api, cached } from './../api.js';
 import { go } from './../router.js';
 import { confirm, haptic } from './../tg.js';
-import { clock, escape, on, onAction, plural, render, same, sheet } from './../ui.js';
+import { act, clock, escape, fieldError, on, onAction, plural, q, render, run, same, sheet } from './../ui.js';
 
 export async function programsScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
@@ -111,7 +111,7 @@ function nameProgram(templateId, template) {
 
     <div class="field">
       <input type="text" id="name" maxlength="50" placeholder="Например: Силовая, 3 дня"
-             value="${escape(template?.name || '')}">
+             aria-label="Название программы" value="${escape(template?.name || '')}">
     </div>
 
     ${template ? `
@@ -125,15 +125,15 @@ function nameProgram(templateId, template) {
 
   const input = form.node.querySelector('#name');
 
-  form.node.querySelector('#save').onclick = async () => {
+  act(form.node.querySelector('#save'), async () => {
     const name = input.value.trim();
-    if (!name) return;
+    if (!fieldError(input, name ? '' : 'Придумайте название')) return;
 
     const { program } = await api.programs.create(name, templateId);
     form.close();
     haptic('success');
     go(`/program/${program.id}`);
-  };
+  });
 }
 
 /** Одна программа: дни, активация, настройки, удаление. */
@@ -186,19 +186,19 @@ export async function programScreen({ id }, stale) {
 
   on('#settings', 'click', () => openSettings(program, () => programScreen({ id })));
 
-  on('#activate', 'click', async () => {
+  act(q('#activate'), async () => {
     await api.programs.activate(program.id);
     haptic('success');
     programScreen({ id });
   });
 
-  on('#deactivate', 'click', async () => {
+  act(q('#deactivate'), async () => {
     await api.programs.deactivate(program.id);
     haptic('warning');
     programScreen({ id });
   });
 
-  on('#remove', 'click', async () => {
+  act(q('#remove'), async () => {
     if (!await confirm(`Удалить «${program.name}»? Дни и упражнения удалятся вместе с ней.`)) return;
 
     await api.programs.remove(program.id);
@@ -219,7 +219,7 @@ function openSettings(program, reload) {
 
     <div class="section-title">Круговые</div>
     <div class="field">
-      <label>Кругов в блоке</label>
+      <label for="circular_rounds">Кругов в блоке</label>
       <input type="number" id="circular_rounds" inputmode="numeric"
              min="1" max="20" value="${settings.circular_rounds}">
     </div>
@@ -231,7 +231,7 @@ function openSettings(program, reload) {
     <button class="btn mt-4" id="save">Сохранить</button>
   `);
 
-  form.node.querySelector('#save').onclick = async () => {
+  act(form.node.querySelector('#save'), async () => {
     const value = (id) => Number(form.node.querySelector(`#${id}`).value);
 
     await api.programs.update(program.id, {
@@ -245,7 +245,7 @@ function openSettings(program, reload) {
     form.close();
     haptic('success');
     reload();
-  };
+  });
 
   // Отдых задаётся в секундах, но думают о нём в минутах — показываем и то и другое.
   form.node.querySelectorAll('[data-seconds]').forEach((input) => {
@@ -259,7 +259,7 @@ function openSettings(program, reload) {
 function seconds(id, label, value) {
   return `
     <div class="field">
-      <label>${label}</label>
+      <label for="${id}">${label}</label>
       <div class="row">
         <input type="number" id="${id}" data-seconds inputmode="numeric"
                min="0" max="3600" step="15" value="${value}">

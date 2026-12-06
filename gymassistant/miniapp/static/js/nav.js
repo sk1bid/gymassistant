@@ -30,7 +30,8 @@ const SECTIONS = ['/', '/schedule', '/profile'];
  */
 export function sectionOf(path) {
   if (path === '/') return '/';
-  if (path.startsWith('/schedule') || path.startsWith('/day/')) return '/schedule';
+  if (path.startsWith('/schedule') || path.startsWith('/day/')
+      || path.startsWith('/catalog/') || path.startsWith('/my-exercises')) return '/schedule';
   if (path.startsWith('/profile') || path.startsWith('/history')
       || path.startsWith('/records') || path.startsWith('/progress/')
       || path.startsWith('/notifications')
@@ -79,6 +80,8 @@ export function sync(path, go) {
 
   node.querySelectorAll('[data-nav]').forEach((button) => {
     button.classList.toggle('on', button.dataset.nav === active);
+    if (button.dataset.nav === active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
   });
 
   // Обработчики вешаем один раз: разметка статична и живёт всё время работы приложения.

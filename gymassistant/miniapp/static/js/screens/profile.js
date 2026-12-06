@@ -12,7 +12,7 @@ import { api, cached } from './../api.js';
 import { go } from './../router.js';
 import { haptic } from './../tg.js';
 import {
-  escape, formatDate, on, onAction, plural, render, same, sheet, shortDate, volume, weight,
+  act, escape, fieldError, formatDate, on, onAction, plural, q, render, same, sheet, shortDate, toast, volume, weight,
 } from './../ui.js';
 
 const ACTIVITY_PATH = 'api/stats/activity?weeks=18';
@@ -89,31 +89,38 @@ function paintProfile(data, activity) {
   `);
 
   onAction('[data-go]', (node) => go(node.dataset.go));
+  wireHeatmap();
 
   on('#edit', 'click', () => {
     const form = sheet(`
       <h2>Профиль</h2>
       <div class="field">
-        <label>Имя</label>
-        <input type="text" id="name" maxlength="20" value="${escape(data.user.name)}">
+        <label for="name">Имя</label>
+        <input type="text" id="name" maxlength="20" autocomplete="given-name" value="${escape(data.user.name)}">
       </div>
       <div class="field">
-        <label>Вес, кг</label>
-        <input type="number" id="weight" inputmode="decimal" step="0.5" value="${weight(data.user.weight)}">
+        <label for="weight">Вес, кг</label>
+        <input type="number" id="weight" inputmode="decimal" step="0.5" min="20" max="400" value="${weight(data.user.weight)}">
       </div>
       <button class="btn" id="save">Сохранить</button>
     `);
 
-    form.node.querySelector('#save').onclick = async () => {
-      const name = form.node.querySelector('#name').value.trim();
-      const value = parseFloat(form.node.querySelector('#weight').value);
-      if (!name || !(value > 0)) return;
+    act(form.node.querySelector('#save'), async () => {
+      const nameInput = form.node.querySelector('#name');
+      const weightInput = form.node.querySelector('#weight');
+      const name = nameInput.value.trim();
+      const value = parseFloat(weightInput.value.replace(',', '.'));
+
+      const ok = fieldError(nameInput, name ? '' : 'Введите имя')
+        & fieldError(weightInput, value > 0 && value <= 400 ? '' : 'Введите вес от 1 до 400 кг');
+      if (!ok) return;
 
       await api.updateProfile(name, value);
       form.close();
       haptic('success');
+      toast('Профиль сохранён', 'info');
       profileScreen();
-    };
+    });
   });
 }
 
@@ -204,9 +211,14 @@ function heatmap(activity) {
     const caption = day.sets
       ? `${shortDate(day.date)}: ${plural(day.sets, 'подход', 'подхода', 'подходов')}`
       : `${shortDate(day.date)} — без тренировки`;
+    const today = day.date === activity.today;
 
-    return `<span data-l="${level(day.sets)}"${day.date === activity.today ? ' class="today"' : ''}
-                  title="${escape(caption)}"></span>`;
+    // Кнопки, а не span с title: title на телефоне не показывается никак, и цифры
+    // за квадратиками были доступны только мыши. В порядке Tab — одна клетка
+    // (сегодня), дальше стрелки: сто с лишним остановок на Tab никому не нужны.
+    return `<button type="button" data-l="${level(day.sets)}"${today ? ' class="today"' : ''}
+                    tabindex="${today ? 0 : -1}" aria-label="${escape(caption)}"
+                    data-caption="${escape(caption)}"></button>`;
   }).join('');
 
   return `
@@ -216,15 +228,54 @@ function heatmap(activity) {
       за ${plural(activity.weeks, 'неделю', 'недели', 'недель')}
     </p>
 
-    <div class="heat-months">${months}</div>
-    <div class="heat-grid">${cells}${tail}</div>
+    <div class="heat-months" aria-hidden="true">${months}</div>
+    <div class="heat-grid" role="group" aria-label="Календарь тренировок">${cells}${tail}</div>
 
-    <div class="heat-legend">
-      меньше
-      <i data-l="0"></i><i data-l="1"></i><i data-l="2"></i><i data-l="3"></i><i data-l="4"></i>
-      больше
+    <div class="heat-foot">
+      <span class="heat-readout" id="heat-readout" aria-live="polite">Нажмите на день</span>
+      <span class="heat-legend" aria-hidden="true">
+        меньше
+        <i data-l="0"></i><i data-l="1"></i><i data-l="2"></i><i data-l="3"></i><i data-l="4"></i>
+        больше
+      </span>
     </div>
   `;
+}
+
+/**
+ * Клетка календаря по тапу называет свой день строкой под сеткой — на месте
+ * легенды-подсказки, без всплывающего окна: оно закрывало бы соседние клетки
+ * и просило бы ещё один тап, чтобы его убрать.
+ */
+function wireHeatmap() {
+  const grid = q('.heat-grid');
+  const readout = q('#heat-readout');
+  if (!grid || !readout) return;
+
+  const cells = [...grid.querySelectorAll('button')];
+  const pick = (cell) => {
+    cells.forEach((c) => c.classList.toggle('picked', c === cell));
+    readout.textContent = cell.dataset.caption;
+  };
+
+  grid.addEventListener('click', (e) => {
+    const cell = e.target.closest('button');
+    if (cell) { haptic('light'); pick(cell); }
+  });
+
+  // Стрелки: вверх-вниз — день, влево-вправо — неделя (сетка идёт по колонкам).
+  grid.addEventListener('keydown', (e) => {
+    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
+    const index = cells.indexOf(document.activeElement);
+    if (!step || index < 0) return;
+    const next = cells[index + step];
+    if (!next) return;
+    e.preventDefault();
+    cells[index].tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+    pick(next);
+  });
 }
 
 /** Три числа в ряд: они и есть содержимое профиля, поэтому набраны как цифры. */
@@ -342,6 +393,7 @@ export async function progressScreen({ id }, stale) {
   if (stale?.()) return;
   const points = data.points;
   const dates = points.map((p) => p.date);
+  chartData.clear();
 
   render(`
     <h1>${escape(data.name)}</h1>
@@ -355,10 +407,10 @@ export async function progressScreen({ id }, stale) {
       </div>
     ` : `
       <div class="section-title">Рабочий вес, кг</div>
-      ${lineChart(points.map((p) => p.max_weight), dates)}
+      ${lineChart(points.map((p) => p.max_weight), dates, false, (v) => `${weight(v)} кг`)}
 
       <div class="section-title">Объём за тренировку, кг</div>
-      ${lineChart(points.map((p) => p.volume), dates, true)}
+      ${lineChart(points.map((p) => p.volume), dates, true, volume)}
     `}
 
     <div class="section-title">По тренировкам</div>
@@ -369,6 +421,8 @@ export async function progressScreen({ id }, stale) {
       </div>
     `).join('')}
   `);
+
+  wireCharts();
 }
 
 /**
@@ -381,7 +435,14 @@ export async function progressScreen({ id }, stale) {
  * экране вместе с картинкой растягивались подписи и толщина линии. Теперь высота
  * считается от ширины, а SVG остаётся собой.
  */
-function lineChart(values, dates, alt = false) {
+/*
+  Подписи значений хранятся при графике: обработчик берёт их отсюда, а не
+  пересчитывает форматирование, — у веса и объёма оно разное.
+*/
+let chartSeq = 0;
+const chartData = new Map();
+
+function lineChart(values, dates, alt = false, format = String) {
   const W = 320;
   const H = 170;
   const LEFT = 30;
@@ -403,9 +464,19 @@ function lineChart(values, dates, alt = false) {
     .map((v, i) => `<circle class="dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3"></circle>`)
     .join('');
 
+  const id = `chart-${++chartSeq}`;
+  chartData.set(id, {
+    labels: values.map((v, i) => `${shortDate(dates[i])}: ${format(v)}`),
+    xs: values.map((_, i) => x(i)),
+    ys: values.map((v) => y(v)),
+    W, TOP, bottom: H - BOTTOM,
+  });
+
   return `
-    <svg class="chart${alt ? ' alt' : ''}" viewBox="0 0 ${W} ${H}"
-         role="img" aria-label="График: от ${Math.round(min)} до ${Math.round(max)}">
+    <div class="chart-box" data-chart="${id}">
+    <div class="chart-readout" aria-live="polite">${escape(`${shortDate(dates[dates.length - 1])}: ${format(values[values.length - 1])}`)}</div>
+    <svg class="chart${alt ? ' alt' : ''}" data-swipe="off" viewBox="0 0 ${W} ${H}"
+         role="img" aria-label="График: от ${escape(format(min))} до ${escape(format(max))}, последнее — ${escape(format(values[values.length - 1]))}">
       <line class="grid" x1="${LEFT}" y1="${TOP}" x2="${W - RIGHT}" y2="${TOP}"></line>
       <line class="grid" x1="${LEFT}" y1="${H - BOTTOM}" x2="${W - RIGHT}" y2="${H - BOTTOM}"></line>
 
@@ -420,6 +491,46 @@ function lineChart(values, dates, alt = false) {
       <text class="label" x="${W - RIGHT}" y="${H - 8}" text-anchor="end">
         ${escape(shortDate(dates[dates.length - 1]))}
       </text>
+
+      <g class="marker" visibility="hidden">
+        <line class="cursor" y1="${TOP}" y2="${H - BOTTOM}"></line>
+        <circle class="pin" r="5"></circle>
+      </g>
     </svg>
+    </div>
   `;
+}
+
+/**
+ * Палец по графику — подпись точки над ним. Раньше значения было видно только
+ * на краях оси: какой вес был в середине периода, узнать было неоткуда.
+ */
+function wireCharts() {
+  document.querySelectorAll('.chart-box').forEach((box) => {
+    const data = chartData.get(box.dataset.chart);
+    if (!data || !box.isConnected) return;
+    const svg = box.querySelector('svg');
+    const marker = svg.querySelector('.marker');
+    const cursor = marker.querySelector('.cursor');
+    const pin = marker.querySelector('.pin');
+    const readout = box.querySelector('.chart-readout');
+
+    const show = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const sx = ((clientX - rect.left) / rect.width) * data.W;
+      let best = 0;
+      data.xs.forEach((px, i) => { if (Math.abs(px - sx) < Math.abs(data.xs[best] - sx)) best = i; });
+      cursor.setAttribute('x1', data.xs[best]);
+      cursor.setAttribute('x2', data.xs[best]);
+      pin.setAttribute('cx', data.xs[best]);
+      pin.setAttribute('cy', data.ys[best]);
+      marker.setAttribute('visibility', 'visible');
+      readout.textContent = data.labels[best];
+    };
+
+    svg.addEventListener('pointerdown', (e) => { show(e.clientX); svg.setPointerCapture(e.pointerId); });
+    svg.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' || svg.hasPointerCapture(e.pointerId)) show(e.clientX);
+    });
+  });
 }

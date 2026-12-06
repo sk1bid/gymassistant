@@ -97,9 +97,20 @@ const MOTION = {
 
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 
+/**
+ * Счётчик отрисовок. Роутер сравнивает его до и после экрана: если экран успел
+ * нарисоваться из кэша, а свежий запрос упал, видимое не стираем, а только сообщаем.
+ */
+let renders = 0;
+
+export function renderCount() {
+  return renders;
+}
+
 export function render(html) {
   const pane = root;
   pane.innerHTML = html;
+  renders += 1;
 
   const direction = pendingTransition;
   pendingTransition = null;
@@ -184,18 +195,107 @@ export function onAll(selector, event, handler) {
   });
 }
 
+/**
+ * Всплывающее сообщение внизу экрана.
+ *
+ * Одно на приложение: новое заменяет старое, а не встаёт в очередь — к тому
+ * моменту, как человек дочитает первое, оно уже неактуально. Вместо блокирующего
+ * alert: ошибка не должна требовать лишнего нажатия посреди подхода.
+ */
+let toastNode = null;
+let toastTimer = 0;
+
+export function toast(message, kind = 'error') {
+  if (!toastNode) {
+    toastNode = document.createElement('div');
+    toastNode.className = 'toast';
+    toastNode.setAttribute('role', 'status');
+    toastNode.setAttribute('aria-live', 'polite');
+    toastNode.addEventListener('click', () => toastNode.classList.remove('show'));
+    document.body.appendChild(toastNode);
+  }
+  toastNode.textContent = message;
+  toastNode.dataset.kind = kind;
+  // Кадр на вставку, иначе переход появления не сработает на первом показе.
+  requestAnimationFrame(() => toastNode.classList.add('show'));
+  if (kind === 'error') haptic('error');
+
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastNode.classList.remove('show'), kind === 'error' ? 4500 : 2500);
+}
+
+/**
+ * Выполнить действие, которое что-то меняет на сервере.
+ *
+ * Кнопка блокируется на время запроса (второй тап не шлёт второй запрос),
+ * а ошибка не пропадает молча — её текст уходит в тост. Возвращает результат
+ * или undefined, если не вышло.
+ */
+export async function run(button, fn) {
+  if (button?.disabled) return undefined;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  try {
+    return await fn();
+  } catch (error) {
+    toast(error?.message || 'Не получилось, повторите');
+    return undefined;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
+/** Клик по узлу — через run(): для кнопок в шторках и других узлов вне панели. */
+export function act(node, handler) {
+  if (node) node.addEventListener('click', (event) => run(node, () => handler(node, event)));
+  return node;
+}
+
 /** Кнопки, которые что-то меняют на сервере: блокируем на время запроса. */
 export function onAction(selector, handler) {
-  onAll(selector, 'click', async (node, event) => {
+  onAll(selector, 'click', (node, event) => {
     if (node.disabled) return;
-    node.disabled = true;
     haptic('light');
-    try {
-      await handler(node, event);
-    } finally {
-      node.disabled = false;
-    }
+    run(node, () => handler(node, event));
   });
+}
+
+/**
+ * Ошибка поля прямо под ним, а не блокирующим alert. Пустой текст убирает ошибку.
+ * Возвращает true, если ошибки нет, — удобно для цепочек проверок.
+ */
+export function fieldError(input, message) {
+  if (!input) return !message;
+  // В форме ошибка ложится в конец .field; у степпера — строкой сразу под ним
+  // (внутрь нельзя: там флекс-ряд «−, число, +»).
+  const field = input.closest('.field');
+  const anchor = field ? null : (input.closest('.stepper') || input);
+  const next = anchor?.nextElementSibling;
+  let note = field
+    ? field.querySelector(':scope > .field-error')
+    : (next?.classList.contains('field-error') ? next : null);
+  if (!message) {
+    note?.remove();
+    input.removeAttribute('aria-invalid');
+    return true;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'field-error';
+    note.setAttribute('role', 'alert');
+    if (field) field.appendChild(note);
+    else anchor.after(note);
+  }
+  note.textContent = message;
+  input.setAttribute('aria-invalid', 'true');
+  input.addEventListener('input', () => fieldError(input, ''), { once: true });
+  haptic('error');
+  return false;
 }
 
 export function plural(n, one, few, many) {
@@ -262,13 +362,31 @@ const PROJECTION = 0.998 / (1 - 0.998);
  * У стягивания и отскока — общая пружина, у программного close анимации нет: он
  * вызывается прямо перед переходом на другой экран, где шторке уже нечего доводить.
  */
-export function sheet(html) {
+export function sheet(html, { label = '' } = {}) {
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
-  backdrop.innerHTML = `<div class="sheet">${html}</div>`;
+  backdrop.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" tabindex="-1"
+    ${label ? `aria-label="${escape(label)}"` : ''}>${html}</div>`;
   document.body.appendChild(backdrop);
 
   const panel = backdrop.querySelector('.sheet');
+  const opener = document.activeElement;
+
+  // Заголовок шторки — её имя для скринридера, если отдельное не задано.
+  const heading = panel.querySelector('h2');
+  if (!label && heading) {
+    heading.id ||= `sheet-h-${Date.now()}`;
+    panel.setAttribute('aria-labelledby', heading.id);
+  }
+  // Фокус в шторку, но не в поле: иначе на телефоне сразу выедет клавиатура.
+  panel.focus({ preventScroll: true });
+
+  // Клавиатура на телефоне съедает нижнюю половину: поле в фокусе держим в виду.
+  panel.addEventListener('focusin', (e) => {
+    if (e.target.matches('input, select, textarea')) {
+      setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+    }
+  });
 
   // Базовая непрозрачность затемнения берётся из темы (--scrim: .32 светлая /
   // .6 тёмная), чтобы стягивание гасило именно её, а не захардкоженное значение.
@@ -280,7 +398,15 @@ export function sheet(html) {
   };
 
   let gone = false;
-  const remove = () => { if (!gone) { gone = true; backdrop.remove(); } };
+  const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
+  const remove = () => {
+    if (gone) return;
+    gone = true;
+    document.removeEventListener('keydown', onKey);
+    backdrop.remove();
+    if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+  };
+  document.addEventListener('keydown', onKey);
 
   // Состояние жеста: смещение вниз, скорость (px/мс) и замеры для неё.
   let dragging = false;
@@ -355,6 +481,34 @@ export function sheet(html) {
   };
   panel.addEventListener('touchend', release);
   panel.addEventListener('touchcancel', release);
+
+  /*
+    Мышь (десктопный Telegram): тот же жест, но только за верхнюю полосу с ручкой —
+    иначе выделение текста в поле и клики по кнопкам превращались бы в стягивание.
+    Тач остаётся на touch-событиях: там нужен preventDefault прокрутки.
+  */
+  panel.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.clientY - panel.getBoundingClientRect().top > 32) return;
+    e.preventDefault();
+    dragging = true;
+    cancelAnimationFrame(raf);
+    startY = lastY = e.clientY;
+    lastAt = performance.now();
+    vel = 0;
+    panel.setPointerCapture(e.pointerId);
+  });
+  panel.addEventListener('pointermove', (e) => {
+    if (!dragging || e.pointerType !== 'mouse') return;
+    dragY = e.clientY - startY;
+    if (dragY < 0) dragY *= 0.2;
+    panel.style.transform = `translateY(${Math.max(0, dragY)}px)`;
+    dim(1 - Math.max(0, dragY) / (panel.offsetHeight || window.innerHeight));
+    const now = performance.now();
+    if (now > lastAt) { vel = (e.clientY - lastY) / (now - lastAt); lastY = e.clientY; lastAt = now; }
+  });
+  panel.addEventListener('pointerup', (e) => { if (e.pointerType === 'mouse') release(); });
+  panel.addEventListener('pointercancel', (e) => { if (e.pointerType === 'mouse') release(); });
 
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) dismiss();   // тап мимо шторки — с той же доводкой

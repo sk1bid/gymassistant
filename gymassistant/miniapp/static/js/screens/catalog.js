@@ -15,7 +15,7 @@
 import { api } from './../api.js';
 import { go } from './../router.js';
 import { confirm, haptic } from './../tg.js';
-import { escape, on, onAction, onAll, plural, render, sheet } from './../ui.js';
+import { act, escape, fieldError, on, onAction, onAll, plural, q, render, run, sheet } from './../ui.js';
 
 /**
  * Категории и поиск по всему каталогу сразу.
@@ -94,11 +94,9 @@ export async function catalogScreen({ dayId }, stale) {
 
     // Обработчики вешаются заново на каждый ввод: содержимое блока целиком новое.
     results.querySelectorAll('[data-pick]').forEach((node) => {
-      node.onclick = async () => {
-        if (node.disabled) return;
-        node.disabled = true;
+      node.onclick = () => {
         haptic('light');
-        await addToDay(dayId, [{ id: Number(node.dataset.pick), kind: node.dataset.kind }]);
+        run(node, () => addToDay(dayId, [{ id: Number(node.dataset.pick), kind: node.dataset.kind }]));
       };
     });
 
@@ -267,7 +265,7 @@ export async function exerciseScreen({ dayId, id }, stale) {
     input.value = Math.max(1, value);
   });
 
-  on('#save', 'click', async () => {
+  act(q('#save'), async () => {
     await api.exercises.update(exercise.id, {
       sets: parseInt(document.getElementById('sets').value, 10),
       reps: parseInt(document.getElementById('reps').value, 10),
@@ -277,7 +275,7 @@ export async function exerciseScreen({ dayId, id }, stale) {
     go(`/day/${dayId}`);
   });
 
-  on('#remove', 'click', async () => {
+  act(q('#remove'), async () => {
     if (!await confirm('Убрать упражнение из этого дня?')) return;
     await api.exercises.remove(exercise.id);
     haptic('warning');
@@ -343,12 +341,12 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
     <h2>${exercise ? 'Изменить' : 'Новое упражнение'}</h2>
 
     <div class="field">
-      <label>Название</label>
+      <label for="name">Название</label>
       <input type="text" id="name" maxlength="150" value="${escape(exercise?.name || '')}">
     </div>
 
     <div class="field">
-      <label>Группа мышц</label>
+      <label for="category">Группа мышц</label>
       <select id="category">
         ${categories.map((c) => `
           <option value="${c.id}" ${exercise?.category_id === c.id ? 'selected' : ''}>
@@ -361,7 +359,7 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
     <!-- От снаряда зависит шаг кнопок веса на тренировке: гантели ходят по 2,
          блок по 5, у своего веса поля веса нет вовсе. -->
     <div class="field">
-      <label>Снаряд</label>
+      <label for="equipment">Снаряд</label>
       <select id="equipment">
         ${equipment.map((e) => `
           <option value="${e.id}" ${(exercise?.equipment || 'other') === e.id ? 'selected' : ''}>
@@ -374,7 +372,7 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
     <!-- Описание последним и подписано необязательным: без него упражнение
          прекрасно работает, а тремя равнозначными полями форма выглядела анкетой. -->
     <div class="field">
-      <label>Описание <span class="hint">— необязательно</span></label>
+      <label for="description">Описание <span class="hint">— необязательно</span></label>
       <textarea id="description" maxlength="1000">${escape(exercise?.description || '')}</textarea>
     </div>
 
@@ -382,7 +380,7 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
     ${exercise ? '<button class="btn danger mt-2" id="remove">Удалить</button>' : ''}
   `);
 
-  form.node.querySelector('#save').onclick = async () => {
+  act(form.node.querySelector('#save'), async () => {
     const payload = {
       name: form.node.querySelector('#name').value.trim(),
       description: form.node.querySelector('#description').value.trim(),
@@ -390,7 +388,7 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
       equipment: form.node.querySelector('#equipment').value || 'other',
     };
 
-    if (!payload.name) return;
+    if (!fieldError(form.node.querySelector('#name'), payload.name ? '' : 'Введите название')) return;
 
     if (exercise) {
       await api.userExercises.update(exercise.id, payload);
@@ -406,11 +404,11 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
     // Пришли из дня — за этим сюда и шли: кладём созданное туда и уходим.
     if (dayId) return addToDay(dayId, [{ id: created.exercise.id, kind: 'user' }]);
     myExercisesScreen({ dayId });
-  };
+  });
 
   const removeButton = form.node.querySelector('#remove');
   if (removeButton) {
-    removeButton.onclick = async () => {
+    act(removeButton, async () => {
       // Упражнение может стоять в днях программы — там оно удалится каскадом
       // вместе со всей историей подходов по нему. Предупреждаем честно.
       if (!await confirm('Удалить упражнение? Оно исчезнет из всех программ вместе с историей.')) return;
@@ -419,6 +417,6 @@ function editUserExercise(exercise, categories, dayId, equipment = []) {
       form.close();
       haptic('warning');
       myExercisesScreen({ dayId });
-    };
+    });
   }
 }
