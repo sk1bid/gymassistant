@@ -15,6 +15,7 @@ spec:
       labels:
         app: gym-bot
     spec:
+      terminationGracePeriodSeconds: 5
       containers:
       - name: aiogram-bot
         imagePullPolicy: IfNotPresent
@@ -27,9 +28,9 @@ spec:
         # успевает погасить прошлый — выкатка рапортует успех, а бота нет.
         readinessProbe:
           httpGet: { path: /healthz, port: 8080 }
-          initialDelaySeconds: 5
-          periodSeconds: 10
-          failureThreshold: 3
+          initialDelaySeconds: 2
+          periodSeconds: 2
+          failureThreshold: 10
         livenessProbe:
           httpGet: { path: /healthz, port: 8080 }
           initialDelaySeconds: 20

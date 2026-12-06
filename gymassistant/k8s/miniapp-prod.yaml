@@ -13,6 +13,7 @@ spec:
       labels:
         app: gym-miniapp
     spec:
+      terminationGracePeriodSeconds: 10
       containers:
       - name: miniapp
         imagePullPolicy: IfNotPresent
@@ -28,8 +29,9 @@ spec:
             valueFrom: { secretKeyRef: { name: bot-secrets, key: DB_URL } }
         readinessProbe:
           httpGet: { path: /healthz, port: 8099 }
-          initialDelaySeconds: 5
-          periodSeconds: 10
+          initialDelaySeconds: 1
+          periodSeconds: 2
+          failureThreshold: 10
         livenessProbe:
           httpGet: { path: /healthz, port: 8099 }
           initialDelaySeconds: 15

@@ -4,6 +4,16 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: "Full build & deploy of all components"
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -16,15 +26,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            gymassistant/requirements.txt
+            gymassistant/requirements-miniapp.txt
 
       - name: Install dependencies
         working-directory: gymassistant
         run: |
-          python -m pip install --upgrade pip
           # Bot deps (the rest-notifier test imports aiogram) + Mini App deps,
           # plus the test-only tools that no service pins.
-          pip install -r requirements.txt -r requirements-miniapp.txt
-          pip install pytest==8.3.3 pytest-asyncio==0.24.0 httpx==0.27.2
+          pip install -r requirements.txt -r requirements-miniapp.txt \
+            pytest==8.3.3 pytest-asyncio==0.24.0 httpx==0.27.2
 
       - name: Run tests
         working-directory: gymassistant
@@ -42,35 +55,101 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed components
+        id: changes
+        run: |
+          set -euo pipefail
+          BEFORE="${{ github.event.before || '' }}"
+          FORCE_FULL="${{ github.event_name == 'workflow_dispatch' && inputs.force_full }}"
+
+          all_true() {
+            echo "deploy_migrate=true" >> "$GITHUB_OUTPUT"
+            echo "deploy_bot=true" >> "$GITHUB_OUTPUT"
+            echo "deploy_health=true" >> "$GITHUB_OUTPUT"
+            echo "deploy_miniapp=true" >> "$GITHUB_OUTPUT"
+            echo "build_bot=true" >> "$GITHUB_OUTPUT"
+            echo "any_deploy=true" >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "$FORCE_FULL" = "true" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "Full deploy fallback (manual dispatch or missing base commit)"
+            all_true
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$BEFORE" "${{ github.sha }}")
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          if echo "$CHANGED" | grep -qE '^\.github/workflows/deploy\.yaml$'; then
+            echo "Workflow changed -> full deploy"
+            all_true
+            exit 0
+          fi
+
+          DEPLOY_MIGRATE=false
+          DEPLOY_BOT=false
+          DEPLOY_HEALTH=false
+          DEPLOY_MINIAPP=false
+
+          if echo "$CHANGED" | grep -qE '^gymassistant/(alembic/|database/models\.py|k8s/migrate-job\.yaml)'; then
+            DEPLOY_MIGRATE=true
+          fi
+          if echo "$CHANGED" | grep -qE '^gymassistant/(app\.py|handlers/|workers/|middlewares/|database/|services/|Dockerfile$|requirements\.txt|k8s/bot-prod\.yaml)'; then
+            DEPLOY_BOT=true
+          fi
+          if echo "$CHANGED" | grep -qE '^gymassistant/(scripts/sync_health\.py|services/health_sync\.py|database/|Dockerfile$|requirements\.txt|k8s/health-sync-cronjob\.yaml)'; then
+            DEPLOY_HEALTH=true
+          fi
+          if echo "$CHANGED" | grep -qE '^gymassistant/(miniapp/|database/|services/|Dockerfile\.miniapp$|requirements-miniapp\.txt|k8s/miniapp-prod\.yaml)'; then
+            DEPLOY_MINIAPP=true
+          fi
+
+          BUILD_BOT=false
+          if [ "$DEPLOY_BOT" = "true" ] || [ "$DEPLOY_MIGRATE" = "true" ] || [ "$DEPLOY_HEALTH" = "true" ]; then
+            BUILD_BOT=true
+          fi
+
+          ANY_DEPLOY=false
+          if [ "$BUILD_BOT" = "true" ] || [ "$DEPLOY_MINIAPP" = "true" ]; then
+            ANY_DEPLOY=true
+          fi
+
+          echo "deploy_migrate=$DEPLOY_MIGRATE" >> "$GITHUB_OUTPUT"
+          echo "deploy_bot=$DEPLOY_BOT" >> "$GITHUB_OUTPUT"
+          echo "deploy_health=$DEPLOY_HEALTH" >> "$GITHUB_OUTPUT"
+          echo "deploy_miniapp=$DEPLOY_MINIAPP" >> "$GITHUB_OUTPUT"
+          echo "build_bot=$BUILD_BOT" >> "$GITHUB_OUTPUT"
+          echo "any_deploy=$ANY_DEPLOY" >> "$GITHUB_OUTPUT"
+          echo "Flags: migrate=$DEPLOY_MIGRATE bot=$DEPLOY_BOT health=$DEPLOY_HEALTH miniapp=$DEPLOY_MINIAPP build_bot=$BUILD_BOT any=$ANY_DEPLOY"
 
       - name: Set up Docker Buildx
+        if: steps.changes.outputs.any_deploy == 'true'
         uses: docker/setup-buildx-action@v3
-        
+
       - name: Log in to GHCR
+        if: steps.changes.outputs.any_deploy == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GHCR_PAT }}
 
-      - name: Extract metadata (tags, labels)
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-
       - name: Determine Tags
+        if: steps.changes.outputs.any_deploy == 'true'
         id: tags
         run: |
           SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
-          BASE_TAG=$( [ "${{ github.ref_name }}" = "main" ] && echo "prod" || echo "dev" )
-          TAG="${BASE_TAG}-$SHORT_SHA"
-          echo "TAG=$TAG" >> $GITHUB_ENV
-          echo "BASE_TAG=$BASE_TAG" >> $GITHUB_ENV
-          REPO="ghcr.io/${{ github.repository }}"
-          echo "REPO=$REPO" >> $GITHUB_ENV
+          TAG="prod-$SHORT_SHA"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "BASE_TAG=prod" >> "$GITHUB_ENV"
+          echo "REPO=ghcr.io/${{ github.repository }}" >> "$GITHUB_ENV"
 
       - name: Build and push BOT
+        if: steps.changes.outputs.build_bot == 'true'
         uses: docker/build-push-action@v5
         with:
           context: gymassistant/
@@ -81,6 +160,7 @@ jobs:
           cache-to: type=registry,ref=${{ env.REPO }}:bot-buildcache,mode=max
 
       - name: Build and push MINIAPP
+        if: steps.changes.outputs.deploy_miniapp == 'true'
         uses: docker/build-push-action@v5
         with:
           context: gymassistant/
@@ -91,6 +171,7 @@ jobs:
           cache-to: type=registry,ref=${{ env.REPO }}:miniapp-buildcache,mode=max
 
       - name: Deploy over SSH
+        if: steps.changes.outputs.any_deploy == 'true'
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
@@ -106,11 +187,15 @@ jobs:
             set -euo pipefail
             REPO="ghcr.io/${{ github.repository }}"
             TAG=${{ env.TAG }}
-            BASE_TAG=${{ env.BASE_TAG }}
-            NAMESPACE=$( [ "${{ github.ref_name }}" = "main" ] && echo "gym-prod" || echo "gym-dev" )
+            NAMESPACE="gym-prod"
+
+            DEPLOY_MIGRATE="${{ steps.changes.outputs.deploy_migrate }}"
+            DEPLOY_BOT="${{ steps.changes.outputs.deploy_bot }}"
+            DEPLOY_HEALTH="${{ steps.changes.outputs.deploy_health }}"
+            DEPLOY_MINIAPP="${{ steps.changes.outputs.deploy_miniapp }}"
 
             export KUBECONFIG=~/.kube/config
-            echo "Deploying to namespace $NAMESPACE"
+            echo "Deploying to $NAMESPACE (migrate=$DEPLOY_MIGRATE bot=$DEPLOY_BOT health=$DEPLOY_HEALTH miniapp=$DEPLOY_MINIAPP)"
 
             # The manifests live in the repo checkout on the server, one directory
             # below home. Without this cd the apply paths resolved to a non-existent
@@ -127,60 +212,57 @@ jobs:
             # lags the models (create_db in database/engine.py), so shipping the image
             # before the migration means two CrashLoopBackOff pods and a deploy that
             # waits for them until it times out — which is exactly what aecce59 did.
-            # The Job runs the freshly built image: the running pods carry only the
-            # migrations of their own commit.
-            echo "Running migrations"
-            kubectl delete job gym-migrate -n $NAMESPACE --ignore-not-found --wait=true
-            sed "s|__IMAGE__|$REPO:bot-$TAG|" gymassistant/k8s/migrate-job.yaml \
-              | kubectl apply -n $NAMESPACE -f -
+            if [ "$DEPLOY_MIGRATE" = "true" ]; then
+              echo "Running migrations"
+              kubectl delete job gym-migrate -n $NAMESPACE --ignore-not-found --wait=true
+              sed "s|__IMAGE__|$REPO:bot-$TAG|" gymassistant/k8s/migrate-job.yaml \
+                | kubectl apply -n $NAMESPACE -f -
 
-            # Not `kubectl wait --for=condition=complete`: on a failed job that waits
-            # out the whole timeout instead of reporting the failure. Each condition
-            # is read by name — a job carries several at once (SuccessCriteriaMet
-            # arrives alongside Complete), so asking for "the true ones" gives a list,
-            # never the single word we would compare against.
-            DONE=""
-            for _ in $(seq 60); do
-              DONE=$(kubectl get job gym-migrate -n $NAMESPACE \
-                -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' || true)
-              FAILED=$(kubectl get job gym-migrate -n $NAMESPACE \
-                -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' || true)
-              if [ "$DONE" = "True" ] || [ "$FAILED" = "True" ]; then
-                break
+              DONE=""
+              FAILED=""
+              for _ in $(seq 180); do
+                DONE=$(kubectl get job gym-migrate -n $NAMESPACE \
+                  -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' || true)
+                FAILED=$(kubectl get job gym-migrate -n $NAMESPACE \
+                  -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' || true)
+                if [ "$DONE" = "True" ] || [ "$FAILED" = "True" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              kubectl logs job/gym-migrate -n $NAMESPACE --tail=40 || true
+              if [ "$DONE" != "True" ]; then
+                echo "Migrations did not finish; nothing was deployed"
+                kubectl describe job gym-migrate -n $NAMESPACE | tail -20 || true
+                exit 1
               fi
-              sleep 5
-            done
-
-            kubectl logs job/gym-migrate -n $NAMESPACE --tail=40 || true
-            if [ "$DONE" != "True" ]; then
-              echo "Migrations did not finish; nothing was deployed"
-              kubectl describe job gym-migrate -n $NAMESPACE | tail -20 || true
-              exit 1
+            else
+              echo "Skipping migrations (no schema changes)"
             fi
 
-            # Manifests carry a floating tag (:bot-prod), and imagePullPolicy is
-            # IfNotPresent — so a plain apply pins the pods to whatever stale layer
-            # the node happens to have cached, and starts a rollout on it before
-            # `set image` can correct the tag. Substituting the sha here makes the
-            # apply itself the deploy: one spec update, one wave, no window on old
-            # code. That is also why there is no `rollout restart` — the changed tag
-            # already rolls the pods.
-            sed "s|:bot-prod$|:bot-$TAG|" gymassistant/k8s/bot-prod.yaml \
-              | kubectl apply -n $NAMESPACE -f -
-            sed "s|:miniapp-prod$|:miniapp-$TAG|" gymassistant/k8s/miniapp-prod.yaml \
-              | kubectl apply -n $NAMESPACE -f -
+            WAIT_DEPLOYS=""
+            if [ "$DEPLOY_BOT" = "true" ]; then
+              sed "s|:bot-prod$|:bot-$TAG|" gymassistant/k8s/bot-prod.yaml \
+                | kubectl apply -n $NAMESPACE -f -
+              WAIT_DEPLOYS="$WAIT_DEPLOYS gym-bot"
+            fi
 
-            # Перенос метрик Apple Health. Тег подставляется по той же причине,
-            # что и выше: с плавающим :bot-prod и IfNotPresent ночной запуск взял
-            # бы закэшированный узлом слой, а не тот код, что только что собрали.
-            # Ждать нечего — CronJob ничего не выкатывает, он просто расписание.
-            sed "s|:bot-prod$|:bot-$TAG|" gymassistant/k8s/health-sync-cronjob.yaml \
-              | kubectl apply -n $NAMESPACE -f -
+            if [ "$DEPLOY_MINIAPP" = "true" ]; then
+              sed "s|:miniapp-prod$|:miniapp-$TAG|" gymassistant/k8s/miniapp-prod.yaml \
+                | kubectl apply -n $NAMESPACE -f -
+              WAIT_DEPLOYS="$WAIT_DEPLOYS gym-miniapp"
+            fi
+
+            if [ "$DEPLOY_HEALTH" = "true" ]; then
+              sed "s|:bot-prod$|:bot-$TAG|" gymassistant/k8s/health-sync-cronjob.yaml \
+                | kubectl apply -n $NAMESPACE -f -
+            fi
 
             # Bounded waits, and the pod's own log on failure — a bare timeout says
             # nothing about the reason.
-            for DEPLOY in gym-bot gym-miniapp; do
-              if ! kubectl rollout status deploy/$DEPLOY -n $NAMESPACE --timeout=240s; then
+            for DEPLOY in $WAIT_DEPLOYS; do
+              if ! kubectl rollout status deploy/$DEPLOY -n $NAMESPACE --timeout=180s; then
                 echo "$DEPLOY did not roll out:"
                 kubectl logs deploy/$DEPLOY -n $NAMESPACE --all-containers --tail=40 || true
                 kubectl describe deploy/$DEPLOY -n $NAMESPACE | tail -20 || true
