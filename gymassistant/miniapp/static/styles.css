@@ -97,6 +97,14 @@
   /* Высота плашки отдыха: по ней списки и липкие панели отступают снизу. */
   --rest-h: 72px;
 
+  /* Полукруглые пикеры (Apple Sleep Dial): глубокий желоб, ребристая дуга, бегунок. */
+  --dial-groove:           #DCE4DC;
+  --dial-arc:              #216A49;
+  --dial-arc-rib:          rgba(255, 255, 255, .3);
+  --dial-inner:            #F4F9F3;
+  --dial-knob:             #FFFFFF;
+  --dial-knob-icon:        #216A49;
+
   --dur-fast: .1s;
   --dur-base: .2s;
   --ease: cubic-bezier(.2, 0, 0, 1);
@@ -144,6 +152,13 @@
   --heat-3:                #4E9B74;
   --heat-4:                #8BD4AB;
   --scrim:                 rgba(0, 0, 0, .6);
+
+  --dial-groove:           #050806;
+  --dial-arc:              #274434;
+  --dial-arc-rib:          rgba(139, 212, 171, .3);
+  --dial-inner:            #1D251F;
+  --dial-knob:             #2E5741;
+  --dial-knob-icon:        #A7F0C6;
 }
 
 /* ---------------------------------------------------------------- база */
@@ -1415,4 +1430,130 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
 }
 @keyframes go-in {
   from { opacity: 0; transform: translateY(-8px); }
+}
+
+/* ---------------------------------------------------------------- полукруги и круговая */
+
+.dial-card {
+  background: var(--surface-container-low);
+  border-radius: 22px;
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+}
+
+.dial-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); padding: 0 2px;
+}
+
+.dial-label {
+  font-size: var(--fs-sm); font-weight: 600; color: var(--on-surface-variant);
+}
+
+.dial-controls {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 auto;
+}
+
+.dial-pill {
+  min-height: 36px; padding: 0 11px;
+  border-radius: var(--shape-full);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  font-size: var(--fs-xs); font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.dial-pill:active { transform: scale(.94); }
+.dial-pill.accent {
+  background: var(--primary-container); color: var(--on-primary-container);
+}
+
+.dial-stage {
+  /* Палец захватывается дугой — страница не прокручивается и не свайпается. */
+  touch-action: none;
+  cursor: grab;
+  margin-top: 2px;
+}
+.dial-stage:active { cursor: grabbing; }
+.dial-svg { display: block; width: 100%; height: auto; }
+.dial-sub { fill: var(--on-surface-variant); }
+.dial-sub.up { fill: var(--up); }
+.dial-sub.down { fill: var(--down); }
+
+/* Сетка выбора шага в шторке. */
+.step-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-2);
+}
+.step-choice {
+  min-height: var(--tap); border-radius: var(--shape-md);
+  background: var(--surface-container-high); color: var(--on-surface);
+  font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.step-choice:active { transform: scale(.95); }
+.step-choice.on {
+  background: var(--primary); color: var(--on-primary);
+}
+
+/* Круговая тренировка (Вариант B): доска всех станций + нижний док. */
+.circuit-top {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+}
+
+.circuit-rest-pill {
+  min-height: 40px; padding: 0 var(--sp-3);
+  border-radius: var(--shape-full);
+  background: var(--primary-container); color: var(--on-primary-container);
+  font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+}
+.circuit-rest-pill:active { opacity: .8; }
+
+.circuit-board {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+}
+
+.circuit-station {
+  display: flex; align-items: center; gap: var(--sp-3);
+  min-height: 56px; padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--shape-lg);
+  background: var(--surface-container-low);
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.circuit-station.active {
+  background: var(--surface-container);
+  border-color: var(--primary);
+}
+.circuit-station.done { opacity: .62; }
+.circuit-station .title {
+  font-size: var(--fs-md); font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.circuit-station .sub {
+  font-size: var(--fs-xs); color: var(--on-surface-variant);
+}
+
+.station-mark {
+  flex: 0 0 44px; height: 44px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--primary); font-weight: 700; font-size: var(--fs-lg);
+}
+
+.station-quick {
+  flex: 0 0 48px; height: 48px; border-radius: var(--shape-md);
+  display: flex; align-items: center; justify-content: center;
+  background: var(--surface-container-high); color: var(--on-surface);
+  font-size: var(--fs-lg); font-weight: 700;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.station-quick.primary {
+  background: var(--primary); color: var(--on-primary);
+}
+.station-quick:active { transform: scale(.93); }
+
+.circuit-dock {
+  background: var(--surface-container-low);
+  border-radius: 22px;
+  padding: var(--sp-3);
+  border: 1px solid var(--outline-variant);
 }

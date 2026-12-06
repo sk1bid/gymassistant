@@ -2260,3 +2260,66 @@ async def test_rest_next_up_carries_the_target(client: httpx.AsyncClient):
     # Прошлых тренировок нет — повторения берутся из плана упражнения (10),
     # а вес — из только что записанного подхода (как делает workout.js).
     assert state["rest"]["next_up"].endswith("подход 2: 62.5 кг × 10")
+
+
+@pytest.mark.anyio
+async def test_circuit_state_exposes_all_stations_and_allows_free_order(client: httpx.AsyncClient):
+    """
+    В круговой тренировке сервер отдаёт все станции текущего круга сразу, а
+    записать или пропустить можно любую незавершённую станцию круга вне очереди.
+    """
+    day, added = await _day_with(client, "Круговая свободный порядок", count=3, sets=2)
+    for ex in added:
+        await client.patch(f"/api/exercises/{ex['id']}", json={"circle_training": True})
+
+    state = (await client.post("/api/training/start", json={"training_day_id": day})).json()
+    assert state["circuit"] is not None
+    assert len(state["circuit"]["stations"]) == 3
+    assert state["circuit"]["round_number"] == 1
+
+    # Выполняем ТРЕТЬЮ станцию первой (снаряд 1 занят).
+    third_id = added[2]["id"]
+    state = (await client.post("/api/training/set", json={
+        "session_id": state["session_id"], "exercise_id": third_id, "weight": 30, "reps": 12,
+    })).json()
+
+    by_ex = {s["exercise"]["id"]: s for s in state["circuit"]["stations"]}
+    assert by_ex[third_id]["done"] is True
+    assert by_ex[added[0]["id"]]["done"] is False
+    # В плане done стоит честно именно на третьем упражнении, а не на первом по индексу.
+    round1_plan = [p for p in state["plan"] if p["round_number"] == 1]
+    assert [p["done"] for p in round1_plan] == [False, False, True]
+
+    # Пропускаем ВТОРУЮ станцию вне очереди — разрешено внутри того же круга.
+    second_id = added[1]["id"]
+    r = await client.post("/api/training/skip", json={
+        "session_id": state["session_id"], "exercise_id": second_id,
+    })
+    assert r.status_code == 200
+    by_ex = {s["exercise"]["id"]: s for s in r.json()["circuit"]["stations"]}
+    assert by_ex[second_id]["skipped"] is True
+
+
+@pytest.mark.anyio
+async def test_exercise_patch_updates_equipment_and_stack_target_omits_kg(client: httpx.AsyncClient):
+    """
+    Снаряд можно переключить у уже добавленного упражнения; на блоке (stack)
+    цель в пинге отдыха идёт чистым числом без «кг» и без «блоков».
+    """
+    day, added = await _day_with(client, "Блок без кг", count=1, sets=2)
+    ex_id = added[0]["id"]
+
+    res = await client.patch(f"/api/exercises/{ex_id}", json={"equipment": "stack", "weight_step": 5})
+    assert res.status_code == 200
+    ex = res.json()["exercises"][0]
+    assert ex["equipment"] == "stack"
+    assert ex["step"] == 5
+
+    state = (await client.post("/api/training/start", json={"training_day_id": day})).json()
+    state = (await client.post("/api/training/set", json={
+        "session_id": state["session_id"], "exercise_id": ex_id, "weight": 55, "reps": 10,
+    })).json()
+
+    assert state["rest"]["next_up"].endswith("подход 2: 55 × 10")
+    assert "кг" not in state["rest"]["next_up"]
+    assert "блок" not in state["rest"]["next_up"]

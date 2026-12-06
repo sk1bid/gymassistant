@@ -20,7 +20,7 @@ from database.orm_extra import (
 from database.orm_query import orm_get_exercises, orm_get_program, orm_get_training_day
 from miniapp.serializers import day_json, exercise_json, rest_json
 from services.progression import suggest
-from services.workout import DEFAULT_CIRCULAR_ROUNDS, build_plan, current_step
+from services.workout import DEFAULT_CIRCULAR_ROUNDS, build_plan, current_step, done_counts
 
 
 async def exercise_card(
@@ -28,6 +28,7 @@ async def exercise_card(
     user_id: int,
     exercise,
     current_session_id=None,
+    target_sets: int | None = None,
 ) -> dict:
     """
     Карточка упражнения на экране подхода: рекорд и что было в прошлый раз.
@@ -47,7 +48,7 @@ async def exercise_card(
         if previous else []
     )
     hint = suggest(
-        exercise.base_sets or 1,
+        target_sets or exercise.base_sets or 1,
         exercise.base_reps or 1,
         card["step"],
         previous,
@@ -79,6 +80,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
     step = current_step(plan, done)
 
     current = None
+    circuit = None
     if step is not None:
         # Место упражнения в своём блоке. Нужно круговым: «круг 1 из 3» говорит,
         # какой круг, но не сколько снарядов осталось пройти внутри него, — а именно
@@ -89,11 +91,53 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
             if planned.block_index == step.block_index and planned.exercise_id not in block:
                 block.append(planned.exercise_id)
 
-        current = {
-            "exercise": await exercise_card(
+        if step.is_circuit:
+            # Для круговой отдаём карточки всех станций блока сразу: пользователь видит
+            # весь круг на одном экране и может выполнить свободную станцию вне очереди.
+            by_ex_sets: dict[int, list] = {}
+            for s in done:
+                by_ex_sets.setdefault(s.exercise_id, []).append(s)
+
+            stations = []
+            current_card = None
+            for ex_id in block:
+                card = await exercise_card(
+                    session, user.user_id, by_id[ex_id],
+                    current_session_id=training_session.id,
+                    target_sets=step.total_rounds,
+                )
+                if ex_id == step.exercise_id:
+                    current_card = card
+                ex_sets = by_ex_sets.get(ex_id, [])
+                # Подход этого упражнения в текущем круге (1-based round_number).
+                round_set = ex_sets[step.round_number - 1] if len(ex_sets) >= step.round_number else None
+                stations.append({
+                    "exercise": card,
+                    "done": round_set is not None,
+                    "skipped": bool(round_set and round_set.skipped),
+                    "set": {
+                        "id": round_set.id,
+                        "weight": round_set.weight,
+                        "reps": round_set.repetitions,
+                        "skipped": round_set.skipped,
+                    } if round_set else None,
+                    "is_current": ex_id == step.exercise_id,
+                })
+
+            circuit = {
+                "block_index": step.block_index,
+                "round_number": step.round_number,
+                "total_rounds": step.total_rounds,
+                "stations": stations,
+            }
+        else:
+            current_card = await exercise_card(
                 session, user.user_id, by_id[step.exercise_id],
                 current_session_id=training_session.id,
-            ),
+            )
+
+        current = {
+            "exercise": current_card,
             "set_number": step.set_number,
             "total_sets": step.total_sets,
             "is_circuit": step.is_circuit,
@@ -102,6 +146,26 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
             "exercise_number": block.index(step.exercise_id) + 1,
             "total_exercises": len(block),
         }
+
+    # Честный статус каждого шага плана по факту выполненных exercise_id, а не по
+    # индексу i < len(done): иначе при свободном порядке в круге план врал бы.
+    remaining = done_counts(done)
+    plan_json = []
+    for s in plan:
+        left = remaining.get(s.exercise_id, 0)
+        is_done = left > 0
+        if is_done:
+            remaining[s.exercise_id] = left - 1
+        plan_json.append({
+            "exercise_id": s.exercise_id,
+            "name": by_id[s.exercise_id].name,
+            "set_number": s.set_number,
+            "total_sets": s.total_sets,
+            "is_circuit": s.is_circuit,
+            "round_number": s.round_number,
+            "total_rounds": s.total_rounds,
+            "done": is_done,
+        })
 
     timer = await orm_get_rest_timer(session, user.user_id)
 
@@ -112,18 +176,8 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
         "finished": step is None,
         "progress": {"done": len(done), "total": len(plan)},
         "current": current,
-        "plan": [
-            {
-                "exercise_id": s.exercise_id,
-                "name": by_id[s.exercise_id].name,
-                "set_number": s.set_number,
-                "total_sets": s.total_sets,
-                "is_circuit": s.is_circuit,
-                "round_number": s.round_number,
-                "total_rounds": s.total_rounds,
-            }
-            for s in plan
-        ],
+        "circuit": circuit,
+        "plan": plan_json,
         "sets": [
             {
                 "id": s.id,

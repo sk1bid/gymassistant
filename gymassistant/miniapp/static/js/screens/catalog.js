@@ -212,13 +212,25 @@ export async function categoryScreen({ dayId, categoryId }, stale) {
   });
 }
 
-/** Настройки упражнения в дне: подходы, повторения, круговое. */
+const EQUIPMENT_OPTIONS = [
+  ['barbell', 'Штанга (2.5 кг)'],
+  ['dumbbell', 'Гантели (2 кг)'],
+  ['stack', 'Блок (шаг плитки, без кг)'],
+  ['machine', 'Тренажёр (2.5 кг)'],
+  ['bodyweight', 'Свой вес'],
+  ['other', 'Другое (2.5 кг)'],
+];
+
+const STEP_OPTIONS = [0, 1, 1.25, 2, 2.5, 5, 7, 7.5, 10];
+
+/** Настройки упражнения в дне: подходы, повторения, снаряд, шаг, круговое. */
 export async function exerciseScreen({ dayId, id }, stale) {
   const data = await api.day(Number(dayId));
   if (stale?.()) return;
   const exercise = data.exercises.find((e) => e.id === Number(id));
 
   if (!exercise) return go(`/day/${dayId}`, { replace: true });
+  const currentStep = Number(exercise.step) || 0;
 
   render(`
     <h1>${escape(exercise.name)}</h1>
@@ -242,6 +254,24 @@ export async function exerciseScreen({ dayId, id }, stale) {
           <input id="reps" type="number" inputmode="numeric" value="${exercise.reps}" min="1" max="100">
         </div>
         <button data-field="reps" data-delta="1" aria-label="Повторений: плюс 1">+</button>
+    </div>
+
+    <div class="field mt-4">
+      <label for="equipment">Снаряд</label>
+      <select id="equipment">
+        ${EQUIPMENT_OPTIONS.map(([val, label]) => `
+          <option value="${val}" ${val === (exercise.equipment || 'other') ? 'selected' : ''}>${label}</option>
+        `).join('')}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="weight-step">Шаг выбора веса</label>
+      <select id="weight-step">
+        ${STEP_OPTIONS.map((s) => `
+          <option value="${s}" ${s === currentStep ? 'selected' : ''}>${s === 0 ? 'По снаряду (авто)' : s}</option>
+        `).join('')}
+      </select>
     </div>
 
     <div class="switch-card mt-4">
@@ -269,6 +299,8 @@ export async function exerciseScreen({ dayId, id }, stale) {
     await api.exercises.update(exercise.id, {
       sets: parseInt(document.getElementById('sets').value, 10),
       reps: parseInt(document.getElementById('reps').value, 10),
+      equipment: document.getElementById('equipment').value,
+      weight_step: parseFloat(document.getElementById('weight-step').value) || 0,
       circle_training: document.getElementById('circle').checked,
     });
     haptic('success');

@@ -79,7 +79,7 @@ spec:
           # файла нет, а вебвью Telegram держит страницу цепко — иначе можно получить
           # новый JS поверх старой вёрстки. Значение совпадает с ?v в index.html (styles.css, main.js).
           - name: MINIAPP_URL
-            value: "https://sk1bid.ru/gym/?v=6"
+            value: "https://sk1bid.ru/gym/?v=7"
       imagePullSecrets:
         - name: ghcr-auth
 ---

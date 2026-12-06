@@ -104,6 +104,7 @@ class ExercisePatchIn(BaseModel):
     # Шаг кнопок веса в этом зале. Ноль — «как у снаряда»: None здесь уже занят
     # значением «поле не прислали», а сбросить переопределение чем-то надо.
     weight_step: float | None = Field(default=None, ge=0, le=50)
+    equipment: str | None = Field(default=None, max_length=16)
 
 
 class UserExerciseIn(BaseModel):

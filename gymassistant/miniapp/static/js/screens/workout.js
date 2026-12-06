@@ -1,19 +1,20 @@
 /**
- * Экран тренировки — то, ради чего всё затевалось.
+ * Активная тренировка.
  *
- * В боте один подход стоил четырёх сообщений: бот спрашивал вес, пользователь отвечал
- * числом, бот спрашивал повторения, пользователь отвечал числом, бот присылал
- * подтверждение с кнопками «Изменить» / «Продолжить», и всё это ещё за собой подчищал.
- * Здесь это два степпера и одна кнопка: вес и повторения видно одновременно, рядом —
- * что было в прошлый раз, и промах правится тапом по уже записанному подходу.
+ * Экран работает в двух режимах:
+ * - Обычный подход: таблица подходов + два полукруглых контрола в стиле Apple
+ *   Sleep Dial (Вес и Повторения друг под другом) с точным шагом и инерцией.
+ * - Круговой блок (Вариант B): доска всех станций круга сразу + быстрый зачёт «✓»
+ *   в 1 тап + свободный порядок (тап по любой станции) + компактная плашка отдыха
+ *   внутри круга + компактные полукруги внизу.
  *
- * Состояние экрана не хранится: после каждого действия сервер отдаёт полное состояние
- * тренировки, и мы просто перерисовываем. Поэтому закрытое приложение, перезапуск пода
- * и второй телефон не ломают ничего.
+ * Источник правды — сервер. После каждого подхода и правки сервер возвращает
+ * полное состояние тренировки, и экран перерисовывается целиком.
  */
 import { api } from './../api.js';
-import { go } from './../router.js';
+import { dialSVG, wireDial } from './../dial.js';
 import * as rest from './../rest.js';
+import { go } from './../router.js';
 import { confirm, haptic, mainButton, mainButtonProgress } from './../tg.js';
 import {
   act, clock, escape, fieldError, on, onAction, onAll, plural, q, render, run, sheet, toast, volume, weight,
@@ -23,6 +24,18 @@ let state = null;
 let unsubscribe = null;
 /** Одноразовый флаг: отдых только что дошёл до нуля в открытом приложении. */
 let justRested = false;
+/** Выбранная станция в круговом блоке (по умолчанию — текущая с сервера). */
+let selectedStationId = null;
+/** Текущие значения полукругов для активного упражнения/станции. */
+let draft = { exerciseId: null, weight: 0, reps: 10 };
+
+const DEFAULT_STEP = 2.5;
+const BODYWEIGHT = 'bodyweight';
+const STACK = 'stack';
+const STEP_PRESETS = [1, 1.25, 2, 2.5, 5, 7, 7.5, 10];
+
+/** Пояс надет: id упражнения со своим весом, для которого раскрыли полукруг веса. */
+let beltOn = null;
 
 export async function workoutScreen(params, stale) {
   const dayId = params?.dayId;
@@ -33,7 +46,6 @@ export async function workoutScreen(params, stale) {
   if (stale?.()) return;
 
   if (!state.session_id) {
-    // Тренировки нет — на этом экране делать нечего.
     return go('/', { replace: true });
   }
 
@@ -41,258 +53,541 @@ export async function workoutScreen(params, stale) {
   draw();
 }
 
-/* ---------------------------------------------------------------- отрисовка */
+/* ---------------------------------------------------------------- helpers */
 
-function draw() {
-  if (state.finished) return drawFinished();
-  if (rest.isResting()) return drawRest();
-  return drawEntry();
+function activeExercise() {
+  if (state.circuit) {
+    const stations = state.circuit.stations;
+    const picked = stations.find((s) => s.exercise.id === selectedStationId && !s.done);
+    if (picked) return picked.exercise;
+    const first = stations.find((s) => !s.done) || stations[0];
+    selectedStationId = first.exercise.id;
+    return first.exercise;
+  }
+  return state.current?.exercise || null;
+}
+
+function isBodyweight(ex) {
+  return ex?.equipment === BODYWEIGHT;
+}
+
+function isStack(ex) {
+  return ex?.equipment === STACK;
+}
+
+function stepOf(ex) {
+  return ex?.step ?? DEFAULT_STEP;
+}
+
+function showsWeightFor(ex) {
+  if (!isBodyweight(ex)) return true;
+  if (beltOn === ex.id) return true;
+  if (state.sets.some((s) => s.exercise_id === ex.id && s.weight > 0)) return true;
+  return (ex.prev || []).some((s) => s.weight > 0);
+}
+
+function previousSetFor(ex, setNumber) {
+  const prev = ex?.prev || [];
+  if (!prev.length) return null;
+  return prev[setNumber - 1] || prev[prev.length - 1];
+}
+
+function startingWeightFor(ex, setNumber) {
+  const today = state.sets.filter((s) => s.exercise_id === ex.id && !s.skipped);
+  if (today.length) return today[today.length - 1].weight;
+  if (ex.suggest) return ex.suggest.weight;
+  const prev = previousSetFor(ex, setNumber);
+  return prev?.weight ?? (isBodyweight(ex) ? 0 : (isStack(ex) ? stepOf(ex) * 4 : 20));
+}
+
+function startingRepsFor(ex, setNumber) {
+  const prev = previousSetFor(ex, setNumber);
+  return prev?.reps ?? ex.reps ?? 10;
+}
+
+function initDraft(ex, setNumber) {
+  draft = {
+    exerciseId: ex.id,
+    weight: startingWeightFor(ex, setNumber),
+    reps: startingRepsFor(ex, setNumber),
+  };
 }
 
 /**
- * Ввод подхода.
- *
- * Порядок блоков — контекст сверху, ввод снизу: где мы → что за упражнение →
- * все его подходы → поля → действия. Таблица подходов стоит НАД степперами
- * намеренно, по двум причинам. Она уводит кнопки «−/+» из верхней трети экрана
- * ближе к большому пальцу — их за тренировку жмут десятки раз, а «Записать
- * подход» ровно один раз на подход. И она держит высоту: строки на все подходы
- * упражнения нарисованы сразу, поэтому запись подхода не двигает степперы
- * под пальцем.
+ * Форматирование подхода.
+ * Для блока (stack) — число без «кг» и без «блоков» (на плитках может быть что угодно).
  */
+function setValue(kg, reps, ex, unit = true) {
+  if (isStack(ex)) {
+    return kg > 0 ? `${weight(kg)} × ${reps}` : plural(reps, 'раз', 'раза', 'раз');
+  }
+  const suffix = unit ? ' кг' : '';
+  if (!isBodyweight(ex)) return `${weight(kg)}${suffix} × ${reps}`;
+  return kg > 0 ? `+${weight(kg)}${suffix} × ${reps}` : plural(reps, 'раз', 'раза', 'раз');
+}
+
+function unitOf(ex) {
+  return isStack(ex) ? '' : 'кг';
+}
+
+function words() {
+  return state.current?.is_circuit
+    ? { title: 'Круг', one: 'круг', few: 'круга', many: 'кругов' }
+    : { title: 'Подход', one: 'подход', few: 'подхода', many: 'подходов' };
+}
+
+function remainingFor(exId) {
+  const planned = state.plan.filter((s) => s.exercise_id === exId).length;
+  const done = state.sets.filter((s) => s.exercise_id === exId).length;
+  return Math.max(0, planned - done);
+}
+
+/**
+ * Отдых внутри круга (между станциями) не должен перекрывать доску станций
+ * полноэкранным кольцом. Полноэкранное кольцо остаётся для обычной тренировки
+ * и длинного отдыха между кругами.
+ */
+function isIntraCircuitRest() {
+  if (!state.circuit) return false;
+  return state.circuit.stations.some((s) => s.done);
+}
+
+/* ---------------------------------------------------------------- маршрутизация вида */
+
+function draw() {
+  unsubscribe?.();
+  unsubscribe = null;
+
+  if (state.finished) return drawFinished();
+  if (rest.isResting() && !isIntraCircuitRest()) return drawRest();
+  if (state.circuit) return drawCircuit();
+  return drawEntry();
+}
+
+/* ---------------------------------------------------------------- обычная тренировка */
+
 function drawEntry() {
   const { current } = state;
-  const exercise = current.exercise;
-  const previous = previousSet();
+  const ex = current.exercise;
+  const prev = previousSetFor(ex, current.set_number);
 
-  const startWeight = startingWeight(previous);
-  const startReps = previous?.reps ?? exercise.reps;
+  initDraft(ex, current.set_number);
+
   const restedBanner = justRested;
   justRested = false;
+  const hasWeight = showsWeightFor(ex);
+  const wStep = stepOf(ex);
+  const wUnit = unitOf(ex);
 
   render(`
     ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
     <div class="overline flush">${position(current)}</div>
 
-    <div class="exercise-name">${escape(exercise.name)}</div>
-    ${record(exercise.record, previous)}
-    ${progressionNote()}
+    <div class="exercise-name">${escape(ex.name)}</div>
+    ${recordLine(ex, prev)}
+    ${progressionNote(ex)}
 
-    ${setTable()}
+    ${setTable(ex, current)}
 
-    ${showsWeight() ? `
-      ${blocks()
-        ? stepper('weight', 'блоки', toBlocks(startWeight), 1, 'numeric')
-        : stepper('weight', bodyweight() ? 'доп. вес, кг' : 'вес, кг',
-                  weight(startWeight), step(), 'decimal')}
-      <div class="delta" id="weight-delta"></div>
+    ${hasWeight ? `
+      <div class="dial-card mt-3">
+        <div class="dial-head">
+          <span class="dial-label">${isStack(ex) ? 'Нагрузка' : (isBodyweight(ex) ? 'Доп. вес, кг' : 'Вес, кг')}</span>
+          <div class="dial-controls">
+            <button type="button" class="dial-pill" data-nudge="weight" data-dir="-1" aria-label="Уменьшить на ${wStep}">−${wStep}</button>
+            <button type="button" class="dial-pill accent" id="step-chip" aria-label="Изменить шаг веса">шаг ${wStep} ▾</button>
+            <button type="button" class="dial-pill" data-nudge="weight" data-dir="1" aria-label="Увеличить на ${wStep}">+${wStep}</button>
+          </div>
+        </div>
+        <div class="dial-stage" id="dial-weight" data-swipe="off">
+          ${renderWeightDial(ex, prev, false)}
+        </div>
+      </div>
     ` : '<button class="btn quiet mt-3" id="belt">+ отягощение</button>'}
 
-    ${stepper('reps', 'повторения', startReps, 1, 'numeric')}
-    <div class="delta" id="reps-delta"></div>
+    <div class="dial-card mt-3">
+      <div class="dial-head">
+        <span class="dial-label">Повторения</span>
+        <div class="dial-controls">
+          <button type="button" class="dial-pill" data-nudge="reps" data-dir="-1" aria-label="Минус 1 повторение">−1</button>
+          <button type="button" class="dial-pill" data-nudge="reps" data-dir="1" aria-label="Плюс 1 повторение">+1</button>
+        </div>
+      </div>
+      <div class="dial-stage" id="dial-reps" data-swipe="off">
+        ${renderRepsDial(ex, prev, false)}
+      </div>
+    </div>
 
     ${nextUpCue()}
     ${planFold()}
 
-    <!-- Вторичные действия внизу: пропуск и завершение нужны раз за тренировку,
-         поэтому не спорят с главной кнопкой «Записать подход» под степперами. -->
     <div class="workout-secondary mt-4">
-      <button class="btn quiet" id="skip">${skipLabel()}</button>
+      <button class="btn quiet" id="skip">${skipLabel(ex.id)}</button>
       <button class="btn quiet" id="finish">Закончить тренировку</button>
     </div>
   `);
 
-  bindSteppers();
-  bindSetRows();
+  if (restedBanner) {
+    const banner = q('.go-banner');
+    if (banner) setTimeout(() => banner.classList.add('gone'), 3500);
+  }
+
+  bindDials(ex, prev, false);
+  bindSetRows(ex);
+
+  on('#belt', 'click', () => {
+    beltOn = ex.id;
+    draw();
+  });
+  on('#skip', 'click', () => skip(ex));
+  act(q('#finish'), finish);
+
+  mainButton(submitLabel(ex), submitSet);
+}
+
+/* ---------------------------------------------------------------- круговая (Вариант B) */
+
+function drawCircuit() {
+  const { circuit } = state;
+  const ex = activeExercise();
+  const prev = previousSetFor(ex, circuit.round_number);
+
+  initDraft(ex, circuit.round_number);
+
+  const hasWeight = showsWeightFor(ex);
+  const wStep = stepOf(ex);
+  const resting = rest.isResting();
+  const restedBanner = justRested;
+  justRested = false;
+
+  render(`
+    ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
+
+    <div class="circuit-top">
+      <div>
+        <div class="overline flush">Круг ${circuit.round_number} из ${circuit.total_rounds}</div>
+        <div class="hint">${circuit.stations.filter((s) => s.done).length} из ${circuit.stations.length} станций</div>
+      </div>
+      <div id="circuit-rest-slot">
+        ${resting ? `
+          <button type="button" class="circuit-rest-pill" id="circuit-rest-stop">
+            <span class="num" id="circuit-rest-clock">Отдых ${clock(rest.secondsLeft())}</span> · Стоп
+          </button>
+        ` : ''}
+      </div>
+    </div>
+
+    <div class="circuit-board mt-3">
+      ${circuit.stations.map((st) => {
+        const sEx = st.exercise;
+        const isAct = sEx.id === ex.id && !st.done;
+        const planW = startingWeightFor(sEx, circuit.round_number);
+        const planR = startingRepsFor(sEx, circuit.round_number);
+        const sub = st.done
+          ? (st.skipped ? 'пропущен' : setValue(st.set.weight, st.set.reps, sEx))
+          : setValue(planW, planR, sEx);
+
+        return `
+          <div class="circuit-station${isAct ? ' active' : ''}${st.done ? ' done' : ''}"
+               data-station="${sEx.id}"
+               ${st.set ? `data-set="${st.set.id}" data-weight="${st.set.weight}" data-reps="${st.set.reps}"` : ''}>
+            <div class="grow">
+              <div class="title">${escape(sEx.name)}</div>
+              <div class="sub num">${sub}</div>
+            </div>
+            ${st.done
+              ? `<span class="station-mark">${st.skipped ? '—' : '✓'}</span>`
+              : `<button type="button" class="station-quick${isAct ? ' primary' : ''}"
+                         data-quick="${sEx.id}" data-qw="${planW}" data-qr="${planR}"
+                         aria-label="Засчитать ${escape(sEx.name)} по плану">✓</button>`}
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    <!-- Нижний док с компактными Apple-полукругами для выбранной станции -->
+    <div class="circuit-dock mt-3">
+      <div class="dial-head">
+        <span class="lead grow">${escape(ex.name)}</span>
+        ${hasWeight ? `
+          <div class="dial-controls">
+            <button type="button" class="dial-pill" data-nudge="weight" data-dir="-1">−${wStep}</button>
+            <button type="button" class="dial-pill accent" id="step-chip">шаг ${wStep} ▾</button>
+            <button type="button" class="dial-pill" data-nudge="weight" data-dir="1">+${wStep}</button>
+          </div>
+        ` : '<button type="button" class="dial-pill" id="belt">+ вес</button>'}
+      </div>
+
+      ${progressionNote(ex)}
+
+      ${hasWeight ? `
+        <div class="dial-stage" id="dial-weight" data-swipe="off">
+          ${renderWeightDial(ex, prev, true)}
+        </div>
+      ` : ''}
+
+      <div class="dial-head mt-2">
+        <span class="dial-label">Повторения</span>
+        <div class="dial-controls">
+          <button type="button" class="dial-pill" data-nudge="reps" data-dir="-1">−1</button>
+          <button type="button" class="dial-pill" data-nudge="reps" data-dir="1">+1</button>
+        </div>
+      </div>
+      <div class="dial-stage" id="dial-reps" data-swipe="off">
+        ${renderRepsDial(ex, prev, true)}
+      </div>
+    </div>
+
+    ${planFold()}
+
+    <div class="workout-secondary mt-4">
+      <button class="btn quiet" id="skip">${skipLabel(ex.id)}</button>
+      <button class="btn quiet" id="finish">Закончить тренировку</button>
+    </div>
+  `);
 
   if (restedBanner) {
     const banner = q('.go-banner');
-    if (banner) {
-      setTimeout(() => banner.classList.add('gone'), 3500);
-    }
+    if (banner) setTimeout(() => banner.classList.add('gone'), 3500);
   }
+
+  // Живой отсчёт компактной плашки отдыха внутри круга.
+  if (resting) {
+    const clockEl = q('#circuit-rest-clock');
+    unsubscribe = rest.onTick((left) => {
+      if (!clockEl || !document.body.contains(clockEl)) {
+        unsubscribe?.();
+        unsubscribe = null;
+        return;
+      }
+      if (left <= 0) {
+        justRested = true;
+        draw();
+        return;
+      }
+      clockEl.textContent = `Отдых ${clock(left)}`;
+    });
+
+    on('#circuit-rest-stop', 'click', async () => {
+      await rest.stop();
+      draw();
+    });
+  }
+
+  // Переключение станции или правка уже записанной.
+  onAll('[data-station]', 'click', (node, e) => {
+    if (e.target.closest('[data-quick]')) return;
+    const id = Number(node.dataset.station);
+    const st = circuit.stations.find((s) => s.exercise.id === id);
+    if (!st) return;
+    if (st.done && st.set) {
+      openEditSetSheet(st.set.id, st.exercise, st.set.weight, st.set.reps, st.skipped);
+      return;
+    }
+    if (selectedStationId !== id) {
+      selectedStationId = id;
+      haptic('light');
+      drawCircuit();
+    }
+  });
+
+  // Быстрый зачёт станции по плану в 1 тап.
+  onAction('[data-quick]', async (node) => {
+    const exId = Number(node.dataset.quick);
+    const w = parseFloat(node.dataset.qw) || 0;
+    const r = parseInt(node.dataset.qr, 10) || 1;
+    await logSetPayload(exId, w, r);
+  });
+
+  bindDials(ex, prev, true);
 
   on('#belt', 'click', () => {
-    beltOn = exercise.id;
-    draw();
+    beltOn = ex.id;
+    drawCircuit();
   });
-  on('#skip', 'click', skip);
+  on('#skip', 'click', () => skip(ex));
   act(q('#finish'), finish);
 
-  mainButton('Записать подход', submitSet);
-  redrawDeltas();
+  mainButton(submitLabel(ex), submitSet);
 }
 
-/** Шаг кнопок веса, когда сервер его не назвал. Столько ходит штанга. */
-const DEFAULT_STEP = 2.5;
+/* ---------------------------------------------------------------- полукруги */
 
-/** Снаряды, у которых поведение экрана особое. Значения приходят с сервера. */
-const BODYWEIGHT = 'bodyweight';
-const STACK = 'stack';
-
-/**
- * Пояс надет: показываем поле веса на упражнении со своим весом.
- *
- * Живёт вне state, потому что это не факт тренировки, а решение про текущий экран.
- * Помечено id упражнения: круговой блок перекидывает между тремя снарядами, и
- * пояс, надетый на подтягиваниях, не должен всплывать на планке.
- */
-let beltOn = null;
-
-/**
- * Свой вес: подтягивания, брусья, планка.
- *
- * Спрашиваем про СНАРЯД, а не про то, пришло ли число шага. Разница не
- * теоретическая: первая версия читала `step != null`, то есть считала своим весом
- * и поле, которого в ответе нет вовсе. А это ровно рассинхрон версий — статика
- * монтируется с диска и обновляется сразу, Python приезжает только с рестартом
- * пода, — и на эти полминуты жим гантелей превращался в упражнение без веса,
- * записывая подходы с нулём. Молча испортить запись хуже, чем показать лишнее
- * поле, поэтому всё неизвестное трактуем в сторону веса.
- */
-function bodyweight() {
-  return state.current?.exercise?.equipment === BODYWEIGHT;
+function weightDelta(ex, prev) {
+  if (!prev) return { text: '', cls: '' };
+  const diff = Math.round((draft.weight - prev.weight) * 100) / 100;
+  if (diff === 0) return { text: 'как в прошлый раз', cls: '' };
+  const u = unitOf(ex);
+  return {
+    text: `${diff > 0 ? '+' : '−'}${weight(Math.abs(diff))}${u ? ` ${u}` : ''} к прошлому разу`,
+    cls: diff > 0 ? 'up' : 'down',
+  };
 }
 
-/**
- * Блок: нагрузка считается БЛОКАМИ, а не килограммами.
- *
- * У станка человек не набирает вес — он втыкает пин в нужный блок и знает именно
- * его номер. У разных станков блоки разные, поэтому шаг в килограммах здесь
- * неправильная единица в принципе: любое число верно для одного зала и мимо для
- * соседнего. Кнопки ходят по одному блоку, а килограммы считаются из его веса
- * и нужны только объёму, рекордам и графикам. Ошибка в весе блока их
- * пропорционально сдвинет, но количество блоков — то, что человек воспроизводит
- * в зале, — останется точным, а вес блока правится в шторке дня.
- */
-function blocks() {
-  return state.current?.exercise?.equipment === STACK;
+function repsDelta(ex, prev) {
+  if (!prev) return { text: ex.reps ? `план ${ex.reps}` : '', cls: '' };
+  const diff = draft.reps - prev.reps;
+  if (diff === 0) return { text: `как в прошлый раз`, cls: '' };
+  return {
+    text: `${diff > 0 ? '+' : '−'}${plural(Math.abs(diff), 'повторение', 'повторения', 'повторений')} к прошлому разу`,
+    cls: diff > 0 ? 'up' : 'down',
+  };
 }
 
-/** Сколько весит один блок. */
-function blockWeight() {
-  return step();
+function renderWeightDial(ex, prev, compact) {
+  const d = weightDelta(ex, prev);
+  return dialSVG({
+    value: draft.weight,
+    step: stepOf(ex),
+    min: 0,
+    max: 300,
+    unit: unitOf(ex),
+    sub: compact ? '' : d.text,
+    subClass: d.cls,
+    compact,
+  });
 }
 
-/** Килограммы с сервера → сколько блоков показать. */
-function toBlocks(kg) {
-  return Math.max(0, Math.round((Number(kg) || 0) / blockWeight()));
+function renderRepsDial(ex, prev, compact) {
+  const d = repsDelta(ex, prev);
+  return dialSVG({
+    value: draft.reps,
+    step: 1,
+    min: 1,
+    max: 100,
+    unit: compact ? 'повт' : '',
+    sub: compact ? '' : d.text,
+    subClass: d.cls,
+    compact,
+  });
 }
 
-/** Блоки с экрана → килограммы в базу. */
-function toKg(count) {
-  return Math.round(Math.max(0, count) * blockWeight() * 100) / 100;
+function submitLabel(ex) {
+  const val = showsWeightFor(ex)
+    ? setValue(draft.weight, draft.reps, ex)
+    : plural(draft.reps, 'раз', 'раза', 'раз');
+  return `Записать · ${val}`;
 }
 
-/** Сколько блоков словами: «1 блок», «2 блока», «7 блоков». */
-function blocksWord(count) {
-  return plural(count, 'блок', 'блока', 'блоков');
-}
+function bindDials(ex, prev, compact) {
+  const wStage = q('#dial-weight');
+  const rStage = q('#dial-reps');
 
-/**
- * Показывать ли поле веса.
- *
- * Свой вес — это не «веса не бывает», а «вес необязателен»: подтягивания и брусья
- * сплошь и рядом делают с блином на поясе. Первая версия убирала поле совсем,
- * и записать такой подход было нечем.
- *
- * Поэтому поле не спрятано, а свёрнуто, и разворачивается само, как только видно,
- * что человек им пользуется: в прошлый раз вес был — значит пояс его обычное
- * состояние, и просить открывать поле каждую тренировку незачем.
- */
-function showsWeight() {
-  if (!bodyweight()) return true;
+  const refreshWeight = () => {
+    if (wStage) wStage.innerHTML = renderWeightDial(ex, prev, compact);
+    mainButton(submitLabel(ex), submitSet);
+  };
+  const refreshReps = () => {
+    if (rStage) rStage.innerHTML = renderRepsDial(ex, prev, compact);
+    mainButton(submitLabel(ex), submitSet);
+  };
 
-  const id = state.current?.exercise?.id;
-  if (beltOn === id) return true;
-
-  // Уже записанное в этой тренировке — чтобы закрытое и открытое заново приложение
-  // не сворачивало поле обратно посреди упражнения: `beltOn` живёт только в памяти
-  // вкладки, а подходы лежат на сервере.
-  if (state.sets.some((s) => s.exercise_id === id && s.weight > 0)) return true;
-
-  return (state.current?.exercise?.prev || []).some((s) => s.weight > 0);
-}
-
-/** Шаг кнопок «−/+» под весом. Старый сервер шага не присылает — берём штангу. */
-function step() {
-  return state.current?.exercise?.step ?? DEFAULT_STEP;
-}
-
-/**
- * С какого веса открывается поле.
- *
- * Три источника, в порядке убывания правоты:
- *
- * 1. **Что уже сделано сегодня** — второй подход идёт с тем же весом, что первый.
- *    Это сильнее любой подсказки: подсказка рассуждала о прошлой тренировке,
- *    а сегодняшний вес человек уже поднял руками полминуты назад.
- * 2. **Подсказка сервера** — двойная прогрессия по двум прошлым тренировкам
- *    (services/progression.py). Она и есть «повысить / держать / понизить»:
- *    отдельной кнопки нет, потому что согласие должно стоить ноль действий,
- *    а несогласие — одного тапа по «−».
- * 3. **Прошлый раз**, если подсказки нет (упражнение делается впервые).
- *
- * На своём весе без пояса — ноль: подставлять туда 20 кг «как у штанги» было бы
- * враньём.
- */
-function startingWeight(previous) {
-  const today = state.sets.filter((s) => s.exercise_id === state.current.exercise.id && !s.skipped);
-  if (today.length) return today[today.length - 1].weight;
-
-  const hint = state.current.exercise.suggest;
-  if (hint) return hint.weight;
-
-  return previous?.weight ?? (bodyweight() ? 0 : 20);
-}
-
-/**
- * Подход одной строкой.
- *
- * Читаем ВЕС САМОГО ПОДХОДА, а не настройку упражнения: подтягивания делают и
- * с поясом, и без, в одной тренировке. Нулевой вес — это «просто подтянулся»,
- * и «0 кг × 10» было бы не фактом, а следом от пустого поля.
- *
- * `unit` гасит «кг» в справочных строках («было 40 × 10»): там единица известна
- * из соседней строки того же столбца, а место дорого.
- */
-function setValue(kg, reps, unit = true) {
-  if (blocks()) {
-    const count = toBlocks(kg);
-    return `${unit ? blocksWord(count) : count} × ${reps}`;
+  if (wStage) {
+    wireDial(wStage, {
+      get: () => draft.weight,
+      set: (v) => { draft.weight = v; },
+      getStep: () => stepOf(ex),
+      min: 0,
+      max: 300,
+      pxPerStep: 14,
+      onUpdate: refreshWeight,
+      onTapNumber: () => openManualInput('weight', ex, refreshWeight),
+    });
   }
 
-  const suffix = unit ? ' кг' : '';
-  if (!bodyweight()) return `${weight(kg)}${suffix} × ${reps}`;
-  return kg > 0 ? `+${weight(kg)}${suffix} × ${reps}` : plural(reps, 'раз', 'раза', 'раз');
+  if (rStage) {
+    wireDial(rStage, {
+      get: () => draft.reps,
+      set: (v) => { draft.reps = v; },
+      getStep: () => 1,
+      min: 1,
+      max: 100,
+      pxPerStep: 16,
+      onUpdate: refreshReps,
+      onTapNumber: () => openManualInput('reps', ex, refreshReps),
+    });
+  }
+
+  onAll('[data-nudge]', 'click', (node) => {
+    const dir = Number(node.dataset.dir);
+    haptic('light');
+    if (node.dataset.nudge === 'weight') {
+      const s = stepOf(ex);
+      draft.weight = Math.max(0, Math.min(300, Math.round((draft.weight + dir * s) * 100) / 100));
+      refreshWeight();
+    } else {
+      draft.reps = Math.max(1, Math.min(100, draft.reps + dir));
+      refreshReps();
+    }
+  });
+
+  on('#step-chip', 'click', () => openStepSheet(ex));
 }
 
-/**
- * Как называется одна единица работы. У круговых это круг, а не подход:
- * в плане `set_number` кругового упражнения и ЕСТЬ номер круга
- * (services/workout.py), поэтому строка «Подход 2» врала бы прямо под
- * заголовком «круг 2 из 3».
- */
-function words() {
-  return state.current.is_circuit
-    ? { title: 'Круг', one: 'круг', few: 'круга', many: 'кругов' }
-    : { title: 'Подход', one: 'подход', few: 'подхода', many: 'подходов' };
+function openManualInput(kind, ex, onApply) {
+  const isW = kind === 'weight';
+  const form = sheet(`
+    <h2>${isW ? (isStack(ex) ? 'Нагрузка' : 'Вес, кг') : 'Повторения'}</h2>
+    <div class="field">
+      <input type="number" id="manual-val"
+             inputmode="${isW ? 'decimal' : 'numeric'}"
+             step="${isW ? stepOf(ex) : 1}"
+             value="${isW ? weight(draft.weight) : draft.reps}">
+    </div>
+    <button class="btn" id="manual-ok">Готово</button>
+  `);
+  const input = form.node.querySelector('#manual-val');
+  setTimeout(() => { input.focus(); input.select(); }, 80);
+
+  const apply = () => {
+    const val = isW ? parseFloat(input.value.replace(',', '.')) : parseInt(input.value, 10);
+    if (isW ? !(val >= 0 && val <= 1000) : !(val >= 1 && val <= 1000)) {
+      return fieldError(input, isW ? 'Введите число от 0 до 1000' : 'Минимум 1 повторение');
+    }
+    if (isW) draft.weight = Math.round(val * 100) / 100;
+    else draft.reps = val;
+    form.close();
+    haptic('light');
+    onApply();
+  };
+
+  form.node.querySelector('#manual-ok').onclick = apply;
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
 }
 
-/**
- * Все подходы упражнения одной таблицей: сделанные, текущий и те, что впереди.
- *
- * Раньше здесь был список только записанных — до первого подхода пустой, из-за
- * чего экран начинался с дыры в треть высоты, а каждая запись двигала вёрстку.
- * И «прошлый раз» жил отдельной строкой наверху, где он по построению повторял
- * оба степпера: поля предзаполнены ровно этими числами (см. startWeight выше).
- * В таблице та же справка стоит там, где она не дублируется, — на подходах,
- * которых ещё не было.
- */
-function setTable() {
-  const { current } = state;
-  const done = state.sets.filter((s) => s.exercise_id === current.exercise.id);
-  const before = current.exercise.prev;
+function openStepSheet(ex) {
+  const current = stepOf(ex);
+  const form = sheet(`
+    <h2>Шаг выбора веса</h2>
+    <p class="hint">Сохранится для «${escape(ex.name)}» и обновит подсказку прогрессии.</p>
+    <div class="step-grid mt-3">
+      ${STEP_PRESETS.map((s) => `
+        <button type="button" class="step-choice${s === current ? ' on' : ''}" data-pick-step="${s}">
+          ${s}${isStack(ex) ? '' : ' кг'}
+        </button>
+      `).join('')}
+    </div>
+    <button type="button" class="btn secondary mt-3" data-pick-step="0">По снаряду (авто)</button>
+  `);
+
+  form.node.querySelectorAll('[data-pick-step]').forEach((btn) => {
+    act(btn, async () => {
+      const chosen = Number(btn.dataset.pickStep);
+      await api.exercises.update(ex.id, { weight_step: chosen });
+      state = await api.training.state();
+      form.close();
+      haptic('success');
+      toast(chosen ? `Шаг: ${chosen}${isStack(ex) ? '' : ' кг'}` : 'Шаг сброшен на снаряд', 'info');
+      draw();
+    });
+  });
+}
+
+/* ---------------------------------------------------------------- блоки экрана */
+
+function setTable(ex, current) {
+  const done = state.sets.filter((s) => s.exercise_id === ex.id);
+  const before = ex.prev || [];
   const word = words().title;
 
   const rows = [];
@@ -300,14 +595,13 @@ function setTable() {
     const fact = done[i];
     const name = `<span class="grow">${word} ${i + 1}</span>`;
 
-    // Записанное — кнопка: по ней же подход и правят.
     if (fact) {
       rows.push(`
         <button class="set-row ${fact.skipped ? 'skipped' : 'done'}"
                 data-set="${fact.id}" data-weight="${fact.weight}" data-reps="${fact.reps}">
           <span class="mark">${fact.skipped ? '—' : '✓'}</span>
           ${name}
-          <span class="v">${fact.skipped ? 'пропущен' : setValue(fact.weight, fact.reps)}</span>
+          <span class="v">${fact.skipped ? 'пропущен' : setValue(fact.weight, fact.reps, ex)}</span>
         </button>
       `);
       continue;
@@ -322,7 +616,7 @@ function setTable() {
         ${name}
         ${now
           ? '<span class="pill on">сейчас</span>'
-          : `<span class="v was">${was ? `было ${setValue(was.weight, was.reps, false)}` : ''}</span>`}
+          : `<span class="v was">${was ? `было ${setValue(was.weight, was.reps, ex, false)}` : ''}</span>`}
       </div>
     `);
   }
@@ -333,108 +627,20 @@ function setTable() {
   `;
 }
 
-/* ---------------------------------------------------------- пропуск подхода
- *
- * Раньше выхода не было: план двигался только записанным подходом, поэтому не
- * сделав третий, человек либо записывал его, соврав про вес, либо бросал тренировку.
- * Вариантов два, потому что причины разные: «этот не смог, следующий попробую»
- * и «сегодня не идёт вовсе».
- */
-
-/** Сколько подходов упражнения ещё не закрыто, считая текущий. */
-function remaining() {
-  return state.current.total_sets - state.current.set_number + 1;
-}
-
-/**
- * Многоточие — это обещание: нажатие потребует ещё одного выбора.
- *
- * Кнопка называлась «Пропустить подход», а открывала шторку, первый пункт которой
- * назывался так же. То есть подпись обещала действие, а давала меню, и самый
- * частый случай стоил двух тапов. Теперь выбор предлагается только когда он есть:
- * на последнем подходе упражнения «пропустить этот» и «закончить упражнение» —
- * одно и то же, и кнопка делает это сразу. Пропуск обратим тапом по строке
- * подхода («Всё-таки сделал»), поэтому подтверждения не просим.
- */
-function skipLabel() {
-  return remaining() > 1 ? 'Пропустить подход…' : 'Пропустить подход';
-}
-
-async function skip() {
-  if (remaining() > 1) return skipSheet();
-  await run(q('#skip'), () => sendSkip(false));
-}
-
-async function sendSkip(whole, form) {
-  try {
-    state = await api.training.skip(state.session_id, state.current.exercise.id, whole);
-  } catch (error) {
-    form?.close();
-    toast(`Не удалось пропустить: ${error.message}`);
-    return;
-  }
-
-  form?.close();
-  haptic('warning');
-  rest.sync(state.rest);
-  draw();
-}
-
-function skipSheet() {
-  const { one, few, many } = words();
-  const form = sheet(`
-    <h2>Пропустить</h2>
-    <p class="hint">${escape(state.current.exercise.name)} — ${position(state.current)}</p>
-
-    <button class="btn secondary mt-4" id="skip-one">Только этот ${one}</button>
-    <button class="btn secondary mt-2" id="skip-all">
-      Всё упражнение · ${plural(remaining(), one, few, many)}
-    </button>
-
-    <p class="hint mt-3">
-      Пропущенное остаётся в тренировке, но не идёт ни в объём, ни в рекорды.
-    </p>
-  `);
-
-  act(form.node.querySelector('#skip-one'), () => sendSkip(false, form));
-  act(form.node.querySelector('#skip-all'), () => sendSkip(true, form));
-}
-
-/**
- * Где мы сейчас — одной строкой.
- *
- * У круговых раньше висело только «круг 1 из 3». Это половина ответа: круг говорит,
- * сколько раз пройти блок, но не сколько снарядов осталось внутри круга, — а стоя
- * между тремя станциями хочется знать именно это. Получалось, что в самом путаном
- * режиме информации меньше, чем в простом, где «подход 2 из 4» отвечает на всё.
- */
 function position(current) {
   if (!current.is_circuit) {
     return `подход ${current.set_number} из ${current.total_sets}`;
   }
-
   const round = `круг ${current.round_number} из ${current.total_rounds}`;
-
-  // Круговой блок из одного упражнения — вырожденный случай: «упражнение 1 из 1»
-  // ничего не добавляет.
   return current.total_exercises > 1
     ? `${round} · упражнение ${current.exercise_number} из ${current.total_exercises}`
     : round;
 }
 
-/**
- * Пояснение подсказки прогрессии (NSCA 2-for-2).
- *
- * Показывается только когда сервер реально предлагает сдвинуть вес (up/down)
- * и в этой тренировке по упражнению ещё нет записанных подходов — иначе
- * человек видел просто «+2.5 кг к прошлому разу» и не понимал, откуда число.
- */
-function progressionNote() {
-  const { current } = state;
-  const hint = current.exercise.suggest;
+function progressionNote(ex) {
+  const hint = ex.suggest;
   if (!hint || hint.action === 'hold') return '';
-
-  const today = state.sets.some((s) => s.exercise_id === current.exercise.id && !s.skipped);
+  const today = state.sets.some((s) => s.exercise_id === ex.id && !s.skipped);
   if (today) return '';
 
   if (hint.action === 'up') {
@@ -446,91 +652,28 @@ function progressionNote() {
   return '';
 }
 
-/**
- * Взгляд вперёд: что готовить дальше.
- *
- * Показывается только на последнем шаге текущего упражнения (или перед сменой
- * снаряда в круге): в середине упражнения эта строка была бы шумом, а перед
- * переходом экономит минуту поиска свободной скамьи.
- */
 function nextUpCue() {
   const { current } = state;
-  const doneCount = state.progress.done;
-  const nextStep = state.plan[doneCount + 1];
+  const upcoming = state.plan.filter((s) => !s.done);
+  const nextStep = upcoming[1];
 
   if (!nextStep) {
     return '<div class="next-cue">Последний подход тренировки</div>';
   }
   if (nextStep.exercise_id === current.exercise.id) return '';
-
   return `<div class="next-cue">Дальше: <b>${escape(nextStep.name)}</b></div>`;
 }
 
-/**
- * Рекорд — только если до него ещё есть куда тянуться.
- *
- * Когда прошлый раз и был рекордом, строка превращалась в третье повторение одного
- * и того же числа: «прошлый раз 30 × 7 · рекорд 30 кг» над полем, где набрано 30.
- * Ровно та же причина, по которой отсюда убрали строку с советом веса.
- */
-function record(value, previous) {
+function recordLine(ex, previous) {
+  const value = ex.record;
   if (!value || value <= (previous?.weight ?? 0)) return '';
-  // Рекорд хранится в килограммах, как и всё остальное, но показывать его надо
-  // в той единице, в которой человек его повторит.
-  const shown = blocks() ? blocksWord(toBlocks(value)) : `${weight(value)} кг`;
+  const shown = isStack(ex) ? weight(value) : `${weight(value)} кг`;
   return `<div class="meta">рекорд <b>${shown}</b></div>`;
 }
 
-/**
- * Степпер: «−шаг», число, «+шаг».
- *
- * Шаг написан НА кнопках, и это не украшение. Он решает сразу две вещи: на сколько
- * двигает кнопка, раньше выяснялось только тыком; и два одинаковых по кеглю степпера
- * стали различимы — «±2.5» и «±1» опознаются мгновенно, а подпись под числом
- * (11 пикселей, самый мелкий текст экрана) для этого не годилась.
- *
- * aria-label на всём: без них скринридер читает четыре кнопки как «минус, плюс,
- * минус, плюс», не сообщая, какая пара к какому полю относится.
- *
- * Подписи называют ПОЛЕ, а не единицу: было «КГ» и «ПОВТОРЕНИЙ» — единица
- * измерения против существительного в родительном падеже, две разные сущности
- * в симметричных местах. Теперь «ВЕС, КГ» и «ПОВТОРЕНИЯ».
- */
-function stepper(field, caption, value, step, mode) {
-  const label = (delta) => `${caption}: ${delta > 0 ? 'плюс' : 'минус'} ${step}`;
-  const face = (delta) => `${delta > 0 ? '+' : '−'}${step}`;
-
-  return `
-    <div class="stepper mt-4">
-      <button class="step" data-step="${field}" data-delta="${-step}"
-              aria-label="${label(-step)}">${face(-step)}</button>
-      <div class="value">
-        <input id="${field}" type="number" inputmode="${mode}" step="${step}"
-               value="${value}" aria-label="${caption}">
-        <div class="unit">${caption}</div>
-      </div>
-      <button class="step" data-step="${field}" data-delta="${step}"
-              aria-label="${label(step)}">${face(step)}</button>
-    </div>
-  `;
-}
-
-/**
- * План всей тренировки — свёрнутый ряд-раскрывашка.
- *
- * Здесь же теперь живёт счёт по тренировке. Раньше «осталось 12 подходов» стояло
- * наверху, в двух сантиметрах от «подход 1 из 3»: два счётчика одним словом, но
- * один про упражнение, другой про весь день, — читалось как противоречие. Теперь
- * уровни разведены: шапка экрана говорит только про текущее упражнение, про
- * тренировку целиком — эта строка и список под ней.
- *
- * Полосы прогресса не осталось вовсе. Ростом в три пикселя и залитая на ноль
- * в начале тренировки, она была неотличима от разделителя, а сам список с
- * галочками показывает то же самое честнее.
- */
 function planFold() {
-  const doneCount = state.progress.done;
-  const left = state.progress.total - doneCount;
+  const left = state.plan.filter((s) => !s.done).length;
+  let seenNow = false;
 
   return `
     <details class="fold">
@@ -543,9 +686,11 @@ function planFold() {
              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
              aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </summary>
-    ${state.plan.map((step, i) => {
-      const status = i < doneCount ? 'done' : (i === doneCount ? 'now' : '');
-      const mark = i < doneCount ? '✓' : (step.is_circuit ? '↻' : '·');
+    ${state.plan.map((step) => {
+      const isNow = !step.done && !seenNow;
+      if (isNow) seenNow = true;
+      const status = step.done ? 'done' : (isNow ? 'now' : '');
+      const mark = step.done ? '✓' : (step.is_circuit ? '↻' : '·');
       const suffix = step.is_circuit
         ? `круг ${step.round_number}/${step.total_rounds}`
         : `подход ${step.set_number}/${step.total_sets}`;
@@ -562,18 +707,22 @@ function planFold() {
   `;
 }
 
-/** Отдых: кольцо обратного отсчёта. Цифры идут от сервера. */
+/* ---------------------------------------------------------------- отдых и финал */
+
 function drawRest() {
   const next = state.current;
   const R = 76;
   const C = 2 * Math.PI * R;
-
   const initialLeft = rest.secondsLeft();
   const urgent = initialLeft > 0 && initialLeft <= 10;
-  const prev = previousSet();
-  const nextTarget = next
-    ? setValue(startingWeight(prev), prev?.reps ?? next.exercise.reps)
+  const ex = next?.exercise;
+  const prev = ex ? previousSetFor(ex, next.set_number) : null;
+  const nextTarget = ex
+    ? setValue(startingWeightFor(ex, next.set_number), prev?.reps ?? ex.reps, ex)
     : '';
+  const stepText = next?.is_circuit
+    ? `круг ${next.round_number} из ${next.total_rounds}`
+    : `подход ${next?.set_number} из ${next?.total_sets}`;
 
   render(`
     <div class="rest-screen${urgent ? ' urgent' : ''}">
@@ -592,14 +741,12 @@ function drawRest() {
         ${next ? `
           <div class="rest-next">
             <div class="hint">Дальше</div>
-            <div class="lead">${escape(next.exercise.name)}</div>
-            <div class="hint num">подход ${next.set_number} из ${next.total_sets} · ${nextTarget}</div>
+            <div class="lead">${escape(ex.name)}</div>
+            <div class="hint num">${stepText} · ${nextTarget}</div>
           </div>
         ` : ''}
       </div>
 
-      <!-- Кнопки — в нижней трети: телефон в зале держат одной рукой, и до верха
-           экрана большой палец не достаёт. -->
       <div class="rest-actions">
         <p class="hint center">
           Можно закрыть приложение — бот напомнит в чате, когда отдых кончится.
@@ -618,8 +765,6 @@ function drawRest() {
   const labelNode = document.getElementById('rest-label');
   const screenNode = q('.rest-screen');
 
-  // Кольцо и цифры перерисовываются на каждый тик из rest.js — там же и источник времени.
-  unsubscribe?.();
   unsubscribe = rest.onTick((left, total) => {
     if (!document.body.contains(clockNode)) {
       unsubscribe?.();
@@ -637,7 +782,7 @@ function drawRest() {
 
     if (left <= 0) {
       justRested = true;
-      draw();   // отдых кончился — обратно к вводу подхода с баннером «пора»
+      draw();
     }
   });
 
@@ -651,8 +796,7 @@ function drawRest() {
     haptic('light');
     const { rest: updated } = await api.rest.start(
       rest.secondsLeft() + 60,
-      // Строку «что дальше» не собираем заново: сервер уже положил в неё и вес.
-      rest.nextUpText() || (next ? `${next.exercise.name} — подход ${next.set_number}` : null),
+      rest.nextUpText() || (next ? `${ex.name} — ${stepText}` : null),
     );
     rest.sync(updated);
     drawRest();
@@ -663,13 +807,10 @@ function drawFinished() {
   const done = state.sets.filter((s) => !s.skipped);
   const totalVolume = done.reduce((sum, s) => sum + s.weight * s.reps, 0);
 
-  // День целиком из своего веса (турник, брусья, пресс) даёт нулевой объём —
-  // «0 кг поднято» читалось бы поломкой, а не итогом. Тогда итог — повторения.
   const headline = totalVolume > 0
     ? [volume(totalVolume), 'поднято за сегодня']
     : [done.reduce((sum, s) => sum + s.reps, 0), 'повторений за сегодня'];
 
-  // Итог — это одно число, поэтому оно и набрано как заголовок, а не спрятано в строку.
   render(`
     <div class="overline flush center">тренировка отработана</div>
     <div class="card accent center mt-3">
@@ -679,12 +820,11 @@ function drawFinished() {
     <p class="hint center">${plural(done.length, 'подход', 'подхода', 'подходов')}</p>
   `);
 
-  // Одна кнопка вместо двух: раньше «Завершить» стояло и в разметке, и в главной
-  // кнопке Telegram прямо под ней. Главная — в зоне большого пальца и на своём месте.
   mainButton('Завершить', finishOnce);
 }
 
-/** Главная кнопка Telegram не блокируется сама — держим флаг, чтобы двойной тап не слал два запроса. */
+/* ---------------------------------------------------------------- действия */
+
 let busy = false;
 
 async function finishOnce() {
@@ -699,102 +839,19 @@ async function finishOnce() {
   }
 }
 
-/* ---------------------------------------------------------------- действия */
-
-function previousSet() {
-  const { current } = state;
-  const previous = current.exercise.prev;
-  if (!previous.length) return null;
-
-  // Сопоставляем подход с подходом: третий сегодня — с третьим в прошлый раз.
-  // Если в прошлый раз подходов было меньше, показываем последний.
-  return previous[current.set_number - 1] || previous[previous.length - 1];
-}
-
-function bindSteppers() {
-  onAll('[data-step]', 'click', (node) => {
-    const input = document.getElementById(node.dataset.step);
-    const delta = parseFloat(node.dataset.delta);
-    const value = (parseFloat(input.value) || 0) + delta;
-
-    input.value = Math.max(0, Math.round(value * 100) / 100);
-    haptic('light');
-    redrawDeltas();
-  });
-
-  on('#weight', 'input', redrawDeltas);
-  on('#reps', 'input', redrawDeltas);
-}
-
-/**
- * Подсказка «+2.5 кг к прошлому разу» — то, ради чего вообще смотрят на прошлый раз.
- *
- * Показывается только при расхождении. Раньше при равенстве под обоими степперами
- * писалось «как в прошлый раз» — две строки текста ровно про то, что ничего
- * не изменилось.
- *
- * Слот есть у обоих полей, даже когда пуст. Раньше он был только под весом, и
- * отступ над «ПОВТОРЕНИЯ» выходил вдвое больше, чем над «ВЕС»: кегли степперам
- * уравняли как паре, а вертикальный ритм эту работу отменял — на экране они
- * читались двумя независимыми блоками.
- */
-function redrawDeltas() {
-  const previous = previousSet();
-  if (!previous) return;
-
-  if (showsWeight()) {
-    // На блоке сравниваем блоки с блоками: «+1 блок» — то, что человек и сделает
-    // у станка, а «+5 кг» ему ещё пришлось бы делить в уме.
-    const was = blocks() ? toBlocks(previous.weight) : previous.weight;
-    const now = parseFloat(document.getElementById('weight').value) || 0;
-
-    delta('weight-delta', now - was, blocks() ? blocksWord : (n) => `${weight(n)} кг`);
-  }
-
-  delta('reps-delta', (parseInt(document.getElementById('reps').value, 10) || 0) - previous.reps,
-    (n) => plural(n, 'повторение', 'повторения', 'повторений'));
-}
-
-function delta(id, diff, format) {
-  const node = document.getElementById(id);
-  if (!node) return;
-
-  const rounded = Math.round(diff * 10) / 10;
-  node.className = `delta ${rounded > 0 ? 'up' : rounded < 0 ? 'down' : ''}`;
-  node.textContent = rounded === 0
-    ? ''
-    : `${rounded > 0 ? '+' : '−'}${format(Math.abs(rounded))} к прошлому разу`;
-}
-
-async function submitSet() {
+async function logSetPayload(exerciseId, weightValue, repsValue) {
   if (busy) return;
-
-  // Пояс не надет — поля нет, и подход пишется нулевым весом: в объём и рекорды
-  // он не идёт, а план двигает наравне с остальными.
-  const weightInput = document.getElementById('weight');
-  const repsInput = document.getElementById('reps');
-  const entered = showsWeight() ? parseFloat(weightInput.value) : 0;
-  // В базе всегда килограммы: на блоке набрали блоки — переводим здесь, чтобы
-  // объём, рекорды и графики жили в одной единице со всеми остальными снарядами.
-  const weightValue = blocks() ? toKg(entered) : entered;
-  const repsValue = parseInt(repsInput.value, 10);
-
-  const ok = (showsWeight() ? fieldError(weightInput, weightValue >= 0 ? '' : 'Введите вес') : true)
-    & fieldError(repsInput, repsValue >= 1 ? '' : 'Минимум 1 повторение');
-  if (!ok) return;
-
   busy = true;
   mainButtonProgress(true);
   try {
     state = await api.training.addSet({
       session_id: state.session_id,
-      exercise_id: state.current.exercise.id,
+      exercise_id: exerciseId,
       weight: weightValue,
       reps: repsValue,
     });
-
     haptic('success');
-    rest.sync(state.rest);   // сервер уже поставил отдых — просто отображаем
+    rest.sync(state.rest);
     draw();
   } catch (error) {
     toast(`Не записалось: ${error.message}`);
@@ -804,69 +861,114 @@ async function submitSet() {
   }
 }
 
-function bindSetRows() {
-  // Только записанные: у строк, которых ещё не было, править нечего.
-  onAction('.set-row.done, .set-row.skipped', async (node) => {
+async function submitSet() {
+  const ex = activeExercise();
+  if (!ex) return;
+  const w = showsWeightFor(ex) ? draft.weight : 0;
+  const r = draft.reps;
+  if (!(w >= 0) || !(r >= 1)) {
+    return toast('Проверьте вес и повторения');
+  }
+  await logSetPayload(ex.id, w, r);
+}
+
+function skipLabel(exId) {
+  return remainingFor(exId) > 1 ? 'Пропустить подход…' : 'Пропустить подход';
+}
+
+async function skip(ex) {
+  if (remainingFor(ex.id) > 1) return skipSheet(ex);
+  await run(q('#skip'), () => sendSkip(ex.id, false));
+}
+
+async function sendSkip(exerciseId, whole, form) {
+  try {
+    state = await api.training.skip(state.session_id, exerciseId, whole);
+  } catch (error) {
+    form?.close();
+    toast(`Не удалось пропустить: ${error.message}`);
+    return;
+  }
+
+  form?.close();
+  haptic('warning');
+  rest.sync(state.rest);
+  draw();
+}
+
+function skipSheet(ex) {
+  const { one, few, many } = words();
+  const rem = remainingFor(ex.id);
+  const form = sheet(`
+    <h2>Пропустить</h2>
+    <p class="hint">${escape(ex.name)}</p>
+
+    <button class="btn secondary mt-4" id="skip-one">Только этот ${one}</button>
+    <button class="btn secondary mt-2" id="skip-all">
+      Всё упражнение · ${plural(rem, one, few, many)}
+    </button>
+
+    <p class="hint mt-3">
+      Пропущенное остаётся в тренировке, но не идёт ни в объём, ни в рекорды.
+    </p>
+  `);
+
+  act(form.node.querySelector('#skip-one'), () => sendSkip(ex.id, false, form));
+  act(form.node.querySelector('#skip-all'), () => sendSkip(ex.id, true, form));
+}
+
+function bindSetRows(ex) {
+  onAction('.set-row.done, .set-row.skipped', (node) => {
     const id = Number(node.dataset.set);
     const wasSkipped = node.classList.contains('skipped');
+    openEditSetSheet(id, ex, Number(node.dataset.weight), Number(node.dataset.reps), wasSkipped);
+  });
+}
 
-    // У пропущенного в базе нули — подставлять их в форму бессмысленно.
-    // Берём то же, с чего начинается обычный ввод: прошлый раз или план.
-    const previous = previousSet();
-    const currentWeight = wasSkipped
-      ? (previous?.weight ?? (bodyweight() ? 0 : 20))
-      : Number(node.dataset.weight);
-    const currentReps = wasSkipped
-      ? (previous?.reps ?? state.current?.exercise?.reps ?? 10)
-      : Number(node.dataset.reps);
+function openEditSetSheet(id, ex, rawWeight, rawReps, wasSkipped) {
+  const prev = previousSetFor(ex, state.current?.set_number || 1);
+  const currentWeight = wasSkipped ? (prev?.weight ?? (isBodyweight(ex) ? 0 : 20)) : rawWeight;
+  const currentReps = wasSkipped ? (prev?.reps ?? ex.reps ?? 10) : rawReps;
 
-    const form = sheet(`
-      <h2>${wasSkipped ? 'Всё-таки сделал' : 'Исправить подход'}</h2>
-      ${wasSkipped ? '<p class="hint">Подход перестанет считаться пропущенным.</p>' : ''}
-      <!-- Поле веса здесь есть ВСЕГДА, даже на своём весе, где на вводе оно
-           свёрнуто. Правка — действие исправляющее, и самый частый её повод как раз
-           «забыл записать блин на поясе»; спрятать поле значило бы оставить это
-           без выхода. Пустой ноль на планке дешевле тупика на подтягиваниях. -->
-      <div class="field">
-        <label for="edit-weight">${blocks() ? 'Блоки' : (bodyweight() ? 'Доп. вес, кг' : 'Вес, кг')}</label>
-        <input type="number" id="edit-weight"
-               inputmode="${blocks() ? 'numeric' : 'decimal'}"
-               step="${blocks() ? 1 : step()}"
-               value="${blocks() ? toBlocks(currentWeight) : weight(currentWeight)}">
-      </div>
-      <div class="field">
-        <label for="edit-reps">Повторения</label>
-        <input type="number" id="edit-reps" inputmode="numeric" value="${currentReps}">
-      </div>
-      <button class="btn" id="save">Сохранить</button>
-      <button class="btn danger mt-2" id="remove">Удалить подход</button>
-    `);
+  const form = sheet(`
+    <h2>${wasSkipped ? 'Всё-таки сделал' : 'Исправить подход'}</h2>
+    ${wasSkipped ? '<p class="hint">Подход перестанет считаться пропущенным.</p>' : ''}
+    <div class="field">
+      <label for="edit-weight">${isStack(ex) ? 'Нагрузка' : (isBodyweight(ex) ? 'Доп. вес, кг' : 'Вес, кг')}</label>
+      <input type="number" id="edit-weight"
+             inputmode="decimal" step="${stepOf(ex)}"
+             value="${weight(currentWeight)}">
+    </div>
+    <div class="field">
+      <label for="edit-reps">Повторения</label>
+      <input type="number" id="edit-reps" inputmode="numeric" value="${currentReps}">
+    </div>
+    <button class="btn" id="save">Сохранить</button>
+    <button class="btn danger mt-2" id="remove">Удалить подход</button>
+  `);
 
-    act(form.node.querySelector('#save'), async () => {
-      const weightInput = form.node.querySelector('#edit-weight');
-      const repsInput = form.node.querySelector('#edit-reps');
-      const entered = parseFloat(weightInput.value) || 0;
-      const newWeight = blocks() ? toKg(entered) : entered;
-      const newReps = parseInt(repsInput.value, 10);
+  act(form.node.querySelector('#save'), async () => {
+    const weightInput = form.node.querySelector('#edit-weight');
+    const repsInput = form.node.querySelector('#edit-reps');
+    const newWeight = parseFloat(weightInput.value.replace(',', '.')) || 0;
+    const newReps = parseInt(repsInput.value, 10);
 
-      const ok = fieldError(weightInput, newWeight >= 0 ? '' : 'Вес не может быть отрицательным')
-        & fieldError(repsInput, newReps >= 1 ? '' : 'Минимум 1 повторение');
-      if (!ok) return;
+    const ok = fieldError(weightInput, newWeight >= 0 ? '' : 'Вес не может быть отрицательным')
+      & fieldError(repsInput, newReps >= 1 ? '' : 'Минимум 1 повторение');
+    if (!ok) return;
 
-      state = await api.training.editSet(id, newWeight, newReps);
-      form.close();
-      haptic('success');
-      draw();
-    });
+    state = await api.training.editSet(id, newWeight, newReps);
+    form.close();
+    haptic('success');
+    draw();
+  });
 
-    // Удаление необратимо — в отличие от пропуска, поэтому спрашиваем.
-    act(form.node.querySelector('#remove'), async () => {
-      if (!await confirm('Удалить подход? Его придётся записать заново.')) return;
-      state = await api.training.deleteSet(id);
-      form.close();
-      haptic('warning');
-      draw();
-    });
+  act(form.node.querySelector('#remove'), async () => {
+    if (!await confirm('Удалить подход? Его придётся записать заново.')) return;
+    state = await api.training.deleteSet(id);
+    form.close();
+    haptic('warning');
+    draw();
   });
 }
 

@@ -299,9 +299,8 @@ function stat(value, label) {
 function setLine(set, exercise) {
   if (!set.reps) return 'пропущен';
 
-  if (exercise.equipment === 'stack' && exercise.step > 0) {
-    const count = Math.max(0, Math.round(set.weight / exercise.step));
-    return `${plural(count, 'блок', 'блока', 'блоков')} × ${set.reps}`;
+  if (exercise.equipment === 'stack') {
+    return set.weight ? `${weight(set.weight)} × ${set.reps}` : plural(set.reps, 'раз', 'раза', 'раз');
   }
 
   return set.weight ? `${weight(set.weight)} кг × ${set.reps}` : plural(set.reps, 'раз', 'раза', 'раз');

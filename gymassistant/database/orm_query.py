@@ -289,6 +289,8 @@ async def orm_update_exercise(session: AsyncSession, exercise_id: int, data: dic
     if 'weight_step' in data:
         # Ноль приходит вместо NULL — так клиент сбрасывает шаг обратно на снаряд.
         update_data['weight_step'] = data['weight_step'] or None
+    if 'equipment' in data:
+        update_data['equipment'] = data['equipment']
 
     # Управление типом упражнения при обновлении
     if 'exercise_type' in data:

@@ -101,7 +101,7 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
     exercises = await orm_get_exercises(session, training.training_day_id)
     plan = build_plan(exercises, (program.circular_rounds if program else None) or DEFAULT_CIRCULAR_ROUNDS)
     done_before = await orm_get_sets_of_session(session, training.id)
-    closed = current_step(plan, done_before)
+    closed = _step_for_exercise(plan, done_before, exercise.id) or current_step(plan, done_before)
 
     await orm_add_set(session, {
         "exercise_id": exercise.id,
@@ -156,7 +156,8 @@ async def _schedule_rest(
 
     names = {e.id: e.name for e in exercises}
     by_id = {e.id: e for e in exercises}
-    label = f"{names.get(following.exercise_id, '')} — подход {following.set_number}"
+    unit_word = f"круг {following.round_number}" if following.is_circuit else f"подход {following.set_number}"
+    label = f"{names.get(following.exercise_id, '')} — {unit_word}"
     target = await _target_of(session, user, training, by_id.get(following.exercise_id), following, done)
     await orm_start_rest_timer(
         session,
@@ -168,17 +169,32 @@ async def _schedule_rest(
     )
 
 
-def _blocks_word(n: int) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return f"{n} блок"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return f"{n} блока"
-    return f"{n} блоков"
+def _step_for_exercise(plan, done, exercise_id: int):
+    """
+    Находит шаг для exercise_id: либо текущий по порядку, либо любую
+    незавершённую станцию текущего круга (в круговой порядок свободный).
+    """
+    cur = current_step(plan, done)
+    if cur is None:
+        return None
+    if cur.exercise_id == exercise_id:
+        return cur
+    if cur.is_circuit:
+        counts = done_counts(done)
+        for s in plan:
+            if (
+                s.block_index == cur.block_index
+                and s.round_number == cur.round_number
+                and s.exercise_id == exercise_id
+                and counts.get(exercise_id, 0) < cur.round_number
+            ):
+                return s
+    return None
 
 
 async def _target_of(session: Session, user, training, exercise, following, done) -> str | None:
     """
-    Что делать на следующем подходе: «60 кг × 8».
+    Что делать на следующем подходе: «60 кг × 8» (на блоке — «55 × 8», без «кг»).
 
     Пинг бота читают с заблокированного экрана, и одного названия мало: чтобы
     повесить блины, нужен вес. Правило то же, чем экран подхода предзаполняет
@@ -188,7 +204,10 @@ async def _target_of(session: Session, user, training, exercise, following, done
     if exercise is None:
         return None
 
-    card = await exercise_card(session, user.user_id, exercise, training.id)
+    card = await exercise_card(
+        session, user.user_id, exercise, training.id,
+        target_sets=following.total_rounds if following.is_circuit else None,
+    )
     previous = card["prev"]
     was = (previous[following.set_number - 1] if len(previous) >= following.set_number
            else previous[-1] if previous else None)
@@ -206,8 +225,8 @@ async def _target_of(session: Session, user, training, exercise, following, done
     reps = was["reps"] if was else exercise.base_reps
     if not weight:
         return f"× {reps}"
-    if card["equipment"] == "stack" and card["step"] > 0:
-        return f"{_blocks_word(max(0, round(weight / card['step'])))} × {reps}"
+    if card["equipment"] == "stack":
+        return f"{weight:g} × {reps}"
     return f"{weight:g} кг × {reps}"
 
 
@@ -243,11 +262,9 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
     if step is None:
         raise HTTPException(400, "тренировка уже отработана")
 
-    # Пропускать можно только текущий шаг. Дело не в строгости: подходы обязаны
-    # ложиться в порядке плана — на этом стоит и вычисление шага, и определение
-    # только что закрытого шага в _schedule_rest. Пропуск в середине плана сломал бы
-    # и то, и другое.
-    if step.exercise_id != exercise.id:
+    # Пропускать можно текущий шаг или любую незавершённую станцию текущего круга.
+    target_step = _step_for_exercise(plan, done, exercise.id)
+    if target_step is None:
         raise HTTPException(400, "это не текущее упражнение")
 
     count = 1
@@ -258,7 +275,7 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
     await orm_add_skipped_sets(session, training.id, exercise.id, count)
     await _schedule_rest(
         session, user, training,
-        closed=step, program=program, exercises=exercises, plan=plan,
+        closed=target_step, program=program, exercises=exercises, plan=plan,
     )
 
     return await training_state(session, user, training)
