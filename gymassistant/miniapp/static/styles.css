@@ -1358,3 +1358,61 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
   bottom: calc(var(--sp-3) + env(safe-area-inset-bottom));
   width: auto;
 }
+
+/* ---------------------------------------------------------------- цикл подхода */
+
+/* Пояснение прогрессии под названием упражнения: короткий бейдж без лишней рамки. */
+.suggest-note {
+  display: inline-block; margin-top: var(--sp-2);
+  padding: 4px 10px; border-radius: var(--shape-sm);
+  font-size: var(--fs-sm); font-weight: 500;
+}
+.suggest-note.up {
+  background: var(--primary-container); color: var(--on-primary-container);
+}
+.suggest-note.down {
+  background: var(--surface-container-high); color: var(--on-surface-variant);
+}
+
+/* Превью следующего упражнения на последнем подходе текущего. */
+.next-cue {
+  margin-top: var(--sp-3); padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--shape-md); background: var(--surface-container-low);
+  font-size: var(--fs-sm); color: var(--on-surface-variant);
+  text-align: center;
+}
+.next-cue b { color: var(--on-surface); font-weight: 600; }
+
+/* Вторичные действия экрана подхода: пропуск и завершение в один тихий ряд. */
+.workout-secondary {
+  display: flex; align-items: center; justify-content: center;
+  gap: var(--sp-4); flex-wrap: wrap;
+}
+.workout-secondary .btn.quiet { margin: 0; padding: 10px var(--sp-3); }
+
+/* Последние 10 секунд отдыха: кольцо и цифры берут акцент и мягко пульсируют. */
+.ring.urgent .clock { color: var(--primary); }
+.ring.urgent svg { animation: rest-pulse 1s var(--ease) infinite; }
+.rest-screen.urgent #rest-label { color: var(--primary); font-weight: 600; }
+@keyframes rest-pulse {
+  0%, 100% { transform: rotate(-90deg) scale(1); }
+  50% { transform: rotate(-90deg) scale(1.03); }
+}
+
+/* Баннер «Отдых окончен — пора!» после естественного окончания отдыха. */
+.go-banner {
+  margin: 0 0 var(--sp-3); padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--shape-md); text-align: center;
+  background: var(--primary-container); color: var(--on-primary-container);
+  font-size: var(--fs-md); font-weight: 600;
+  animation: go-in .26s var(--ease-emph) both;
+  transition: opacity .35s var(--ease), max-height .35s var(--ease), margin .35s var(--ease), padding .35s var(--ease);
+  max-height: 64px; overflow: hidden;
+}
+.go-banner.gone {
+  opacity: 0; max-height: 0; margin: 0; padding-top: 0; padding-bottom: 0;
+  pointer-events: none;
+}
+@keyframes go-in {
+  from { opacity: 0; transform: translateY(-8px); }
+}

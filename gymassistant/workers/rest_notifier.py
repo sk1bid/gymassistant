@@ -28,12 +28,18 @@ import asyncio
 import html
 import logging
 import math
+import os
 from datetime import timedelta
 
 from aiogram import Bot, F, Router, types
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import StateFilter
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardRemove,
+    WebAppInfo,
+)
 
 from database.orm_extra import (
     orm_clear_rest_message,
@@ -45,14 +51,39 @@ from database.orm_extra import (
     utcnow,
 )
 
+# Текст кнопки старой reply-клавиатуры. Новые пинги её не ставят, но у тех, кому
+# она досталась до выкатки, кнопка ещё висит под полем ввода — и обязана работать.
 REST_END_BUTTON = "🏄‍♂️ Закончить отдых"
+REST_STOP_CALLBACK = "rest:stop"
+
+MINIAPP_URL = os.getenv("MINIAPP_URL", "")
 
 
-def _rest_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=REST_END_BUTTON)]],
-        resize_keyboard=True,
-    )
+def _open_button(text: str) -> list[InlineKeyboardButton]:
+    """
+    Кнопка, открывающая Mini App прямо из пинга.
+
+    Ради неё всё и затевалось: пинг читают с заблокированного экрана, и раньше путь
+    обратно к подходу был «открыть чат → меню → дождаться приложения» — пятнадцать
+    раз за тренировку. Приложение само открывается на идущей тренировке (main.js),
+    поэтому адрес тот же, что у кнопки меню.
+    """
+    return [InlineKeyboardButton(text=text, web_app=WebAppInfo(url=MINIAPP_URL))] if MINIAPP_URL else []
+
+
+def _rest_keyboard() -> InlineKeyboardMarkup:
+    rows = [_open_button("Открыть тренировку")]
+    rows.append([InlineKeyboardButton(text="Закончить отдых", callback_data=REST_STOP_CALLBACK)])
+    return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
+
+
+def _done_keyboard():
+    """
+    «Отдых окончен!» — кнопка к подходу. Без адреса приложения прибираем старую
+    reply-клавиатуру, как раньше.
+    """
+    row = _open_button("К подходу")
+    return InlineKeyboardMarkup(inline_keyboard=[row]) if row else ReplyKeyboardRemove()
 
 # Как часто воркер просыпается. Пинги — раз в минуту, но окончание отдыха надо
 # ловить точнее, чем с минутной погрешностью.
@@ -79,6 +110,19 @@ async def end_rest(message: types.Message, session):
     # Убрать подтверждение через пять секунд — но не ожиданием прямо здесь: пока
     # обработчик не вернётся, за ним держится сессия БД из пула.
     _background(_delete_later(message.bot, message.chat.id, done.message_id, delay=5))
+
+
+@router.callback_query(F.data == REST_STOP_CALLBACK)
+async def end_rest_inline(callback: types.CallbackQuery, session):
+    """
+    «Закончить отдых» под пингом. Гасит тот же таймер, что и кнопка в Mini App;
+    сам пинг убираем, а подтверждение — всплывашкой Telegram, без нового сообщения
+    в чате.
+    """
+    await orm_stop_rest_timer(session, callback.from_user.id)
+    if callback.message:
+        await _delete_quietly(callback.bot, callback.message.chat.id, callback.message.message_id)
+    await callback.answer("Отдых закончен, работаем 💪")
 
 
 # Сильные ссылки на фоновые таски: иначе сборщик мусора вправе убить их на полпути.
@@ -208,7 +252,7 @@ async def _finish(bot: Bot, session, timer) -> None:
 
     # Здесь звук нужен всегда, даже в тихом режиме: ради этого сообщения всё и затевалось.
     try:
-        sent = await bot.send_message(timer.chat_id, text, reply_markup=ReplyKeyboardRemove())
+        sent = await bot.send_message(timer.chat_id, text, reply_markup=_done_keyboard())
     except TelegramForbiddenError:
         logging.info("таймер отдыха выключен: бот заблокирован user_id=%s", timer.user_id)
         await orm_finish_rest_timer(session, timer.id)

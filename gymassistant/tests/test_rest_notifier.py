@@ -51,6 +51,7 @@ class FakeBot:
             "chat_id": chat_id,
             "text": text,
             "silent": disable_notification,
+            "markup": reply_markup,
             "message_id": self._next_id,
         })
 
@@ -373,3 +374,57 @@ async def test_timer_error_does_not_block_other_timers(db):
     assert [m["chat_id"] for m in bot.sent] == [other_user]
     async with session_maker() as fresh:
         assert (await orm_get_rest_timer(fresh, other_user)).active is False
+
+
+@pytest.mark.anyio
+async def test_ping_opens_the_app_in_one_tap(db, monkeypatch):
+    """
+    Под пингом — кнопка, открывающая Mini App, и «Закончить отдых».
+
+    Пинг читают с заблокированного экрана; раньше путь к подходу шёл через чат и
+    кнопку меню. Сообщение «Отдых окончен!» ведёт прямо к подходу.
+    """
+    import workers.rest_notifier as rn
+    monkeypatch.setattr(rn, "MINIAPP_URL", "https://example.test/gym/?v=5")
+
+    bot = FakeBot()
+    await orm_start_rest_timer(db, USER_ID, USER_ID, seconds=120, next_up="Жим — подход 2: 60 кг × 8")
+
+    await _handle_timer(bot, db, await advance(db, 60))
+    rows = bot.sent[0]["markup"].inline_keyboard
+    assert rows[0][0].web_app.url == "https://example.test/gym/?v=5"
+    assert rows[1][0].callback_data == rn.REST_STOP_CALLBACK
+    assert "60 кг × 8" in bot.sent[0]["text"]
+
+    await _handle_timer(bot, db, await advance(db, 60))
+    assert "Отдых окончен" in bot.sent[-1]["text"]
+    assert bot.sent[-1]["markup"].inline_keyboard[0][0].web_app.url.startswith("https://example.test/")
+
+
+@pytest.mark.anyio
+async def test_inline_stop_kills_timer_and_removes_ping(db):
+    """«Закончить отдых» под пингом гасит тот же таймер и убирает сам пинг."""
+    from workers.rest_notifier import end_rest_inline
+
+    bot = FakeBot()
+    await orm_start_rest_timer(db, USER_ID, USER_ID, seconds=300)
+    answered = []
+
+    class Msg:
+        chat = type("Chat", (), {"id": USER_ID})()
+        message_id = 4242
+
+    class Callback:
+        from_user = type("User", (), {"id": USER_ID})()
+        message = Msg()
+
+        async def answer(self, text=None, **_):
+            answered.append(text)
+
+    callback = Callback()
+    callback.bot = bot
+    await end_rest_inline(callback, db)
+
+    assert (await orm_get_rest_timer(db, USER_ID)).active is False
+    assert bot.deleted == [4242]
+    assert answered and "Отдых закончен" in answered[0]

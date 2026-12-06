@@ -70,7 +70,8 @@ export function sync(rest) {
       return;
     }
 
-    if (left <= 3) haptic('light');
+    if (left === 10) haptic('medium');
+    else if (left <= 3) haptic('light');
     draw();
     emit();
   }, 1000);
@@ -104,6 +105,11 @@ export async function stop({ silent = false } = {}) {
   }
 
   if (!silent) haptic('medium');
+}
+
+/** Что дальше — строка от сервера («Жим — подход 2: 60 кг × 8»). */
+export function nextUpText() {
+  return nextUp || null;
 }
 
 export async function refresh() {

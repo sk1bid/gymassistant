@@ -19,7 +19,7 @@ from miniapp.db import Session
 from miniapp.deps import CurrentUser
 from miniapp.ownership import own_day, own_exercise, own_set, own_training_session
 from miniapp.schemas import FinishTrainingIn, SetEditIn, SetIn, SkipIn, StartTrainingIn
-from miniapp.state import DEFAULT_CIRCULAR_ROUNDS, training_state
+from miniapp.state import DEFAULT_CIRCULAR_ROUNDS, exercise_card, training_state
 from services.workout import build_plan, current_step, done_counts, rest_after
 
 router = APIRouter(prefix="/api/training", tags=["training"])
@@ -155,13 +155,60 @@ async def _schedule_rest(
         return
 
     names = {e.id: e.name for e in exercises}
+    by_id = {e.id: e for e in exercises}
+    label = f"{names.get(following.exercise_id, '')} — подход {following.set_number}"
+    target = await _target_of(session, user, training, by_id.get(following.exercise_id), following, done)
     await orm_start_rest_timer(
         session,
         user_id=user.user_id,
         chat_id=user.user_id,  # приватный чат с ботом: chat_id совпадает с user_id
         seconds=seconds,
-        next_up=f"{names.get(following.exercise_id, '')} — подход {following.set_number}",
+        # Колонка — String(150), а имя своего упражнения может занять все 150.
+        next_up=(f"{label}: {target}" if target else label)[:150],
     )
+
+
+def _blocks_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} блок"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} блока"
+    return f"{n} блоков"
+
+
+async def _target_of(session: Session, user, training, exercise, following, done) -> str | None:
+    """
+    Что делать на следующем подходе: «60 кг × 8».
+
+    Пинг бота читают с заблокированного экрана, и одного названия мало: чтобы
+    повесить блины, нужен вес. Правило то же, чем экран подхода предзаполняет
+    поля (startingWeight в workout.js): сегодняшний подход → подсказка прогрессии →
+    прошлый раз. Иначе в чате и в приложении стояли бы разные числа.
+    """
+    if exercise is None:
+        return None
+
+    card = await exercise_card(session, user.user_id, exercise, training.id)
+    previous = card["prev"]
+    was = (previous[following.set_number - 1] if len(previous) >= following.set_number
+           else previous[-1] if previous else None)
+
+    today = [s for s in done if s.exercise_id == exercise.id and not s.skipped]
+    if today:
+        weight = today[-1].weight
+    elif card["suggest"]:
+        weight = card["suggest"]["weight"]
+    elif was:
+        weight = was["weight"]
+    else:
+        return None   # новое упражнение: число было бы выдуманным
+
+    reps = was["reps"] if was else exercise.base_reps
+    if not weight:
+        return f"× {reps}"
+    if card["equipment"] == "stack" and card["step"] > 0:
+        return f"{_blocks_word(max(0, round(weight / card['step'])))} × {reps}"
+    return f"{weight:g} кг × {reps}"
 
 
 @router.post("/skip")

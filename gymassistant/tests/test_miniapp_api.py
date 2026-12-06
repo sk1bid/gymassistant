@@ -2242,3 +2242,21 @@ async def test_malformed_init_data_json_and_concurrent_user_creation(client: htt
             http.get("/api/programs", headers=fresh_headers),
         )
         assert r1.status_code == 200 and r2.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_rest_next_up_carries_the_target(client: httpx.AsyncClient):
+    """
+    «Что дальше» в таймере отдыха несёт и вес с повторениями: пинг читают с
+    заблокированного экрана, и чтобы повесить блины, одного названия мало.
+    """
+    day, added = await _day_with(client, "Цель в пинге", count=1, sets=3)
+    state = (await client.post("/api/training/start", json={"training_day_id": day})).json()
+
+    state = (await client.post("/api/training/set", json={
+        "session_id": state["session_id"], "exercise_id": added[0]["id"], "weight": 62.5, "reps": 8,
+    })).json()
+
+    # Прошлых тренировок нет — повторения берутся из плана упражнения (10),
+    # а вес — из только что записанного подхода (как делает workout.js).
+    assert state["rest"]["next_up"].endswith("подход 2: 62.5 кг × 10")

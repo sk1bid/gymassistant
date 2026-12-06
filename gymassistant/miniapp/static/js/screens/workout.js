@@ -21,6 +21,8 @@ import {
 
 let state = null;
 let unsubscribe = null;
+/** Одноразовый флаг: отдых только что дошёл до нуля в открытом приложении. */
+let justRested = false;
 
 export async function workoutScreen(params, stale) {
   const dayId = params?.dayId;
@@ -65,12 +67,16 @@ function drawEntry() {
 
   const startWeight = startingWeight(previous);
   const startReps = previous?.reps ?? exercise.reps;
+  const restedBanner = justRested;
+  justRested = false;
 
   render(`
+    ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
     <div class="overline flush">${position(current)}</div>
 
     <div class="exercise-name">${escape(exercise.name)}</div>
     ${record(exercise.record, previous)}
+    ${progressionNote()}
 
     ${setTable()}
 
@@ -85,15 +91,26 @@ function drawEntry() {
     ${stepper('reps', 'повторения', startReps, 1, 'numeric')}
     <div class="delta" id="reps-delta"></div>
 
-    <button class="btn outlined mt-3" id="skip">${skipLabel()}</button>
-
+    ${nextUpCue()}
     ${planFold()}
 
-    <button class="btn quiet mt-4" id="finish">Закончить тренировку</button>
+    <!-- Вторичные действия внизу: пропуск и завершение нужны раз за тренировку,
+         поэтому не спорят с главной кнопкой «Записать подход» под степперами. -->
+    <div class="workout-secondary mt-4">
+      <button class="btn quiet" id="skip">${skipLabel()}</button>
+      <button class="btn quiet" id="finish">Закончить тренировку</button>
+    </div>
   `);
 
   bindSteppers();
   bindSetRows();
+
+  if (restedBanner) {
+    const banner = q('.go-banner');
+    if (banner) {
+      setTimeout(() => banner.classList.add('gone'), 3500);
+    }
+  }
 
   on('#belt', 'click', () => {
     beltOn = exercise.id;
@@ -406,6 +423,50 @@ function position(current) {
 }
 
 /**
+ * Пояснение подсказки прогрессии (NSCA 2-for-2).
+ *
+ * Показывается только когда сервер реально предлагает сдвинуть вес (up/down)
+ * и в этой тренировке по упражнению ещё нет записанных подходов — иначе
+ * человек видел просто «+2.5 кг к прошлому разу» и не понимал, откуда число.
+ */
+function progressionNote() {
+  const { current } = state;
+  const hint = current.exercise.suggest;
+  if (!hint || hint.action === 'hold') return '';
+
+  const today = state.sets.some((s) => s.exercise_id === current.exercise.id && !s.skipped);
+  if (today) return '';
+
+  if (hint.action === 'up') {
+    return '<div class="suggest-note up">↑ Повышаем вес · две тренировки по плану</div>';
+  }
+  if (hint.action === 'down') {
+    return '<div class="suggest-note down">↓ Разгрузка · два тяжёлых дня подряд</div>';
+  }
+  return '';
+}
+
+/**
+ * Взгляд вперёд: что готовить дальше.
+ *
+ * Показывается только на последнем шаге текущего упражнения (или перед сменой
+ * снаряда в круге): в середине упражнения эта строка была бы шумом, а перед
+ * переходом экономит минуту поиска свободной скамьи.
+ */
+function nextUpCue() {
+  const { current } = state;
+  const doneCount = state.progress.done;
+  const nextStep = state.plan[doneCount + 1];
+
+  if (!nextStep) {
+    return '<div class="next-cue">Последний подход тренировки</div>';
+  }
+  if (nextStep.exercise_id === current.exercise.id) return '';
+
+  return `<div class="next-cue">Дальше: <b>${escape(nextStep.name)}</b></div>`;
+}
+
+/**
  * Рекорд — только если до него ещё есть куда тянуться.
  *
  * Когда прошлый раз и был рекордом, строка превращалась в третье повторение одного
@@ -507,25 +568,32 @@ function drawRest() {
   const R = 76;
   const C = 2 * Math.PI * R;
 
-  render(`
-    <div class="rest-screen">
-      <div class="rest-top">
-        <div class="overline flush center">отдых</div>
+  const initialLeft = rest.secondsLeft();
+  const urgent = initialLeft > 0 && initialLeft <= 10;
+  const prev = previousSet();
+  const nextTarget = next
+    ? setValue(startingWeight(prev), prev?.reps ?? next.exercise.reps)
+    : '';
 
-        <div class="ring" role="timer" aria-label="Осталось отдыха">
+  render(`
+    <div class="rest-screen${urgent ? ' urgent' : ''}">
+      <div class="rest-top">
+        <div class="overline flush center" id="rest-label">${urgent ? 'приготовьтесь' : 'отдых'}</div>
+
+        <div class="ring${urgent ? ' urgent' : ''}" id="rest-ring" role="timer" aria-label="Осталось отдыха">
           <svg viewBox="0 0 168 168" aria-hidden="true">
             <circle class="bg" cx="84" cy="84" r="${R}"></circle>
             <circle class="fg" id="arc" cx="84" cy="84" r="${R}"
                     stroke-dasharray="${C}" stroke-dashoffset="0"></circle>
           </svg>
-          <div class="clock" id="clock">${clock(rest.secondsLeft())}</div>
+          <div class="clock" id="clock">${clock(initialLeft)}</div>
         </div>
 
         ${next ? `
           <div class="rest-next">
             <div class="hint">Дальше</div>
             <div class="lead">${escape(next.exercise.name)}</div>
-            <div class="hint">подход ${next.set_number} из ${next.total_sets}</div>
+            <div class="hint num">подход ${next.set_number} из ${next.total_sets} · ${nextTarget}</div>
           </div>
         ` : ''}
       </div>
@@ -546,6 +614,9 @@ function drawRest() {
 
   const arc = document.getElementById('arc');
   const clockNode = document.getElementById('clock');
+  const ringNode = document.getElementById('rest-ring');
+  const labelNode = document.getElementById('rest-label');
+  const screenNode = q('.rest-screen');
 
   // Кольцо и цифры перерисовываются на каждый тик из rest.js — там же и источник времени.
   unsubscribe?.();
@@ -559,7 +630,15 @@ function drawRest() {
     clockNode.textContent = clock(left);
     arc.style.strokeDashoffset = total ? C * (1 - left / total) : 0;
 
-    if (left <= 0) draw();   // отдых кончился — обратно к вводу подхода
+    const isUrgent = left > 0 && left <= 10;
+    ringNode?.classList.toggle('urgent', isUrgent);
+    screenNode?.classList.toggle('urgent', isUrgent);
+    if (labelNode) labelNode.textContent = isUrgent ? 'приготовьтесь' : 'отдых';
+
+    if (left <= 0) {
+      justRested = true;
+      draw();   // отдых кончился — обратно к вводу подхода с баннером «пора»
+    }
   });
 
   // Явное «Закончить» — единственное место, где зовётся /api/rest/stop.
@@ -572,7 +651,8 @@ function drawRest() {
     haptic('light');
     const { rest: updated } = await api.rest.start(
       rest.secondsLeft() + 60,
-      next ? `${next.exercise.name} — подход ${next.set_number}` : null,
+      // Строку «что дальше» не собираем заново: сервер уже положил в неё и вес.
+      rest.nextUpText() || (next ? `${next.exercise.name} — подход ${next.set_number}` : null),
     );
     rest.sync(updated);
     drawRest();
