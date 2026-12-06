@@ -29,12 +29,13 @@ const LEADS = [
   { value: 240, label: 'За 4 часа' },
 ];
 
-export async function notificationsScreen() {
+export async function notificationsScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
   const known = cached('api/notifications');
   if (known) paint(known);
 
   const data = await api.notifications.get();
+  if (stale?.()) return;
   if (!known || !same(known, data)) paint(data);
 }
 

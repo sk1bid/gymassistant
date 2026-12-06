@@ -1,18 +1,19 @@
 """Профиль, история тренировок и прогресс."""
 from datetime import date, timedelta, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
+from sqlalchemy import select
 
+from database.models import Exercise
 from database.orm_extra import (
     orm_get_exercise_progress,
+    orm_get_exercises_of_days,
     orm_get_max_volume_by_identity,
     orm_get_max_weight_by_identity,
     orm_get_sessions_summary,
     orm_get_sets_of_session,
 )
 from database.orm_query import (
-    orm_get_exercise,
-    orm_get_exercises,
     orm_get_programs,
     orm_get_training_days,
     orm_update_user,
@@ -26,6 +27,13 @@ from services.clock import today_in
 from services.equipment import OTHER, weight_step
 
 router = APIRouter(prefix="/api", tags=["profile"])
+
+
+def _iso_utc(dt) -> str | None:
+    """Naive-UTC даты из БД отдаём с Z, чтобы браузер переводил их в пояс клиента."""
+    if not dt:
+        return None
+    return dt.isoformat() + "Z" if dt.tzinfo is None else dt.isoformat()
 
 
 @router.get("/profile")
@@ -57,7 +65,12 @@ async def update_profile(body: ProfileIn, user: CurrentUser, session: Session):
 
 
 @router.get("/history")
-async def history(user: CurrentUser, session: Session, offset: int = 0, limit: int = 20):
+async def history(
+    user: CurrentUser,
+    session: Session,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=200),
+):
     """
     Список тренировок.
 
@@ -71,7 +84,7 @@ async def history(user: CurrentUser, session: Session, offset: int = 0, limit: i
         "sessions": [
             {
                 "id": str(r.id),
-                "date": r.date.isoformat() if r.date else None,
+                "date": _iso_utc(r.date),
                 "sets": r.sets,
                 "exercises": r.exercises,
                 "volume": float(r.volume),
@@ -86,11 +99,20 @@ async def history_detail(session_id: str, user: CurrentUser, session: Session):
     """Одна тренировка: упражнения и все подходы по ним."""
     training = await own_training_session(session, user.user_id, parse_session_id(session_id))
     sets = await orm_get_sets_of_session(session, training.id)
+    lifted = [s for s in sets if not s.skipped]
+
+    exercise_ids = list({s.exercise_id for s in lifted})
+    by_id: dict[int, Exercise] = {}
+    if exercise_ids:
+        ex_rows = (
+            await session.execute(select(Exercise).where(Exercise.id.in_(exercise_ids)))
+        ).scalars().all()
+        by_id = {e.id: e for e in ex_rows}
 
     grouped: dict[int, dict] = {}
-    for recorded in sets:
+    for recorded in lifted:
         if recorded.exercise_id not in grouped:
-            exercise = await orm_get_exercise(session, recorded.exercise_id)
+            exercise = by_id.get(recorded.exercise_id)
             grouped[recorded.exercise_id] = {
                 "exercise_id": recorded.exercise_id,
                 "name": exercise.name if exercise else "удалённое упражнение",
@@ -112,9 +134,9 @@ async def history_detail(session_id: str, user: CurrentUser, session: Session):
         "ok": True,
         "session": {
             "id": str(training.id),
-            "date": training.date.isoformat() if training.date else None,
-            "sets": len(sets),
-            "volume": sum(s.weight * s.repetitions for s in sets),
+            "date": _iso_utc(training.date),
+            "sets": len(lifted),
+            "volume": sum(s.weight * s.repetitions for s in lifted),
         },
         "exercises": list(grouped.values()),
     }
@@ -128,29 +150,33 @@ async def stats(user: CurrentUser, session: Session):
     Схлопываем по личности упражнения: «Жим лёжа» из старой программы и из новой —
     одна строка рекордов, а не две.
     """
+    programs = await orm_get_programs(session, user.user_id)
+    days = []
+    for program in programs:
+        days.extend(await orm_get_training_days(session, program.id))
+    by_day = await orm_get_exercises_of_days(session, [d.id for d in days])
+
     records: dict[tuple, dict] = {}
+    for day in days:
+        for exercise in by_day.get(day.id, ()):
+            key = (
+                ("admin", exercise.admin_exercise_id)
+                if exercise.admin_exercise_id
+                else ("user", exercise.user_exercise_id)
+            )
+            if key in records:
+                continue
 
-    for program in await orm_get_programs(session, user.user_id):
-        for day in await orm_get_training_days(session, program.id):
-            for exercise in await orm_get_exercises(session, day.id):
-                key = (
-                    ("admin", exercise.admin_exercise_id)
-                    if exercise.admin_exercise_id
-                    else ("user", exercise.user_exercise_id)
-                )
-                if key in records:
-                    continue
+            max_weight = await orm_get_max_weight_by_identity(session, user.user_id, exercise)
+            if not max_weight:
+                continue  # ни одного подхода — в рекордах ему делать нечего
 
-                max_weight = await orm_get_max_weight_by_identity(session, user.user_id, exercise)
-                if not max_weight:
-                    continue  # ни одного подхода — в рекордах ему делать нечего
-
-                records[key] = {
-                    "exercise_id": exercise.id,
-                    "name": exercise.name,
-                    "max_weight": max_weight,
-                    "max_volume": await orm_get_max_volume_by_identity(session, user.user_id, exercise),
-                }
+            records[key] = {
+                "exercise_id": exercise.id,
+                "name": exercise.name,
+                "max_weight": max_weight,
+                "max_volume": await orm_get_max_volume_by_identity(session, user.user_id, exercise),
+            }
 
     return {
         "ok": True,
@@ -228,7 +254,7 @@ async def exercise_progress(exercise_id: int, user: CurrentUser, session: Sessio
         "name": exercise.name,
         "points": [
             {
-                "date": r.date.isoformat() if r.date else None,
+                "date": _iso_utc(r.date),
                 "max_weight": float(r.max_weight or 0),
                 "volume": float(r.volume or 0),
                 "sets": r.sets,

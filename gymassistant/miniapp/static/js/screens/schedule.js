@@ -11,12 +11,13 @@ import { go } from './../router.js';
 import { haptic } from './../tg.js';
 import { escape, on, onAction, onAll, plural, render, same, sheet } from './../ui.js';
 
-export async function scheduleScreen() {
+export async function scheduleScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
   const known = cached('api/schedule');
   if (known) paintSchedule(known);
 
   const data = await api.schedule();
+  if (stale?.()) return;
   if (!known || !same(known, data)) paintSchedule(data);
 }
 
@@ -60,8 +61,9 @@ function paintSchedule(data) {
   onAction('[data-day]', (node) => go(`/day/${node.dataset.day}`));
 }
 
-export async function dayScreen({ id }) {
+export async function dayScreen({ id }, stale) {
   const data = await api.day(Number(id));
+  if (stale?.()) return;
   const exercises = data.exercises;
   const sets = exercises.reduce((sum, e) => sum + e.sets, 0);
   const rounds = data.program?.circular_rounds || 1;

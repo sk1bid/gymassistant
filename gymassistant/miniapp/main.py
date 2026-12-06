@@ -8,6 +8,7 @@
 телефон грузит с sk1bid.ru напрямую, а подпись initData проверяется локально.
 """
 import logging
+from contextlib import asynccontextmanager
 from time import perf_counter
 
 from fastapi import FastAPI, Request
@@ -20,7 +21,22 @@ from miniapp.seed import seed_catalog
 
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="GYM.assistant Mini App", docs_url=None, redoc_url=None)
+class _HealthzAccessFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return " /healthz " not in record.getMessage()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    logging.getLogger("uvicorn.access").addFilter(_HealthzAccessFilter())
+    await create_db()  # функция бота, без изменений: создаёт таблицы и категории
+    async with session_maker() as session:
+        await seed_catalog(session)
+    logging.info("Mini App готов")
+    yield
+
+
+app = FastAPI(title="GYM.assistant Mini App", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 class NoCacheStatic(StaticFiles):
@@ -67,14 +83,6 @@ for router in all_routers:
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
-
-
-@app.on_event("startup")
-async def on_startup():
-    await create_db()  # функция бота, без изменений: создаёт таблицы и категории
-    async with session_maker() as session:
-        await seed_catalog(session)
-    logging.info("Mini App готов")
 
 
 # Монтируется последним: забирает всё, что не разобрали роуты выше.

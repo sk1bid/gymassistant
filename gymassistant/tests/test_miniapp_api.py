@@ -2075,3 +2075,148 @@ async def test_usual_start_time_is_suggested_from_history(client: httpx.AsyncCli
 
     data = (await client.get("/api/notifications", headers={"X-Timezone": TZ_NAME})).json()
     assert data["usual"] == "18:30"
+
+
+# ---------------------------------------------------------------- регрессии P0/P1
+
+
+@pytest.mark.anyio
+async def test_history_detail_excludes_skipped_sets_and_uses_z_dates(client: httpx.AsyncClient):
+    """Пропущенные подходы не попадают в детали истории, а UTC-даты имеют суффикс Z."""
+    built = await _day_with_preset(client, "Жим штанги лёжа", "История Z")
+    ex_id = built["exercise"]["id"]
+
+    state = (await client.post("/api/training/start", json={"training_day_id": built["day"]["id"]})).json()
+    sid = state["session_id"]
+
+    await client.post("/api/training/set", json={
+        "session_id": sid, "exercise_id": ex_id, "weight": 80.0, "reps": 8,
+    })
+    await client.post("/api/training/skip", json={
+        "session_id": sid, "exercise_id": ex_id, "whole_exercise": False,
+    })
+    await client.post("/api/training/finish", json={"session_id": sid})
+
+    hist = (await client.get("/api/history")).json()["sessions"]
+    assert len(hist) == 1
+    assert hist[0]["date"].endswith("Z")
+
+    detail = (await client.get(f"/api/history/{sid}")).json()
+    assert detail["session"]["date"].endswith("Z")
+    assert detail["session"]["sets"] == 1
+    assert detail["session"]["volume"] == 640.0
+    assert len(detail["exercises"][0]["sets"]) == 1
+
+    progress = (await client.get(f"/api/stats/exercise/{ex_id}")).json()
+    assert progress["points"][0]["date"].endswith("Z")
+
+
+@pytest.mark.anyio
+async def test_training_rejects_finished_session_and_foreign_day_exercise(client: httpx.AsyncClient):
+    """Нельзя писать подход или пропуск в закрытую тренировку или упражнение другого дня."""
+    built = await _day_with_preset(client, "Жим штанги лёжа", "Валидация")
+    days = (await client.get(f"/api/programs/{built['program']['id']}/days")).json()["days"]
+    other_day = next(d for d in days if d["id"] != built["day"]["id"])
+    presets = (await client.get("/api/catalog")).json()["exercises"]
+    await client.post(f"/api/days/{other_day['id']}/exercises", json={"admin_exercise_id": presets[1]["id"]})
+    other_ex_id = (await client.get(f"/api/day/{other_day['id']}")).json()["exercises"][0]["id"]
+
+    state = (await client.post("/api/training/start", json={"training_day_id": built["day"]["id"]})).json()
+    sid = state["session_id"]
+
+    r_foreign = await client.post("/api/training/set", json={
+        "session_id": sid, "exercise_id": other_ex_id, "weight": 50, "reps": 10,
+    })
+    assert r_foreign.status_code == 400
+
+    await client.post("/api/training/finish", json={"session_id": sid})
+    r_finished_set = await client.post("/api/training/set", json={
+        "session_id": sid, "exercise_id": built["exercise"]["id"], "weight": 50, "reps": 10,
+    })
+    r_finished_skip = await client.post("/api/training/skip", json={
+        "session_id": sid, "exercise_id": built["exercise"]["id"], "whole_exercise": False,
+    })
+    assert r_finished_set.status_code == 400
+    assert r_finished_skip.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_skip_whole_circuit_exercise_schedules_inter_exercise_rest(client: httpx.AsyncClient):
+    """Пропуск всего кругового упражнения ставит отдых между упражнениями, а не сдвинутый индекс."""
+    prog = (await client.post("/api/programs", json={"name": "Круг"})).json()["program"]
+    days = (await client.get(f"/api/programs/{prog['id']}/days")).json()["days"]
+    day_id = days[0]["id"]
+    await client.patch(f"/api/programs/{prog['id']}", json={
+        "circular_rounds": 3,
+        "circular_rest_between_exercise": 45,
+        "circular_rest_between_rounds": 180,
+    })
+    presets = (await client.get("/api/catalog")).json()["exercises"]
+    await client.post(f"/api/days/{day_id}/exercises/batch", json={
+        "items": [
+            {"admin_exercise_id": presets[0]["id"], "circle_training": True},
+            {"admin_exercise_id": presets[1]["id"], "circle_training": True},
+        ],
+    })
+    ex1, ex2 = (await client.get(f"/api/day/{day_id}")).json()["exercises"]
+
+    state = (await client.post("/api/training/start", json={"training_day_id": day_id})).json()
+    after_skip = (await client.post("/api/training/skip", json={
+        "session_id": state["session_id"],
+        "exercise_id": ex1["id"],
+        "whole_exercise": True,
+    })).json()
+
+    assert after_skip["current"]["exercise"]["id"] == ex2["id"]
+    assert after_skip["rest"]["total"] == 45
+
+
+@pytest.mark.anyio
+async def test_validation_and_program_edge_cases(client: httpx.AsyncClient):
+    """Пробельные имена → 422, битый шаблон → 404 без мусора, deactivate неактивной не гасит активную."""
+    # Пробельные имена отклоняются.
+    assert (await client.post("/api/programs", json={"name": "   "})).status_code == 422
+    assert (await client.patch("/api/profile", json={"name": "  ", "weight": 75})).status_code == 422
+
+    # Несуществующий шаблон не оставляет пустую программу.
+    before_count = len((await client.get("/api/programs")).json()["programs"])
+    r_bad_tpl = await client.post("/api/programs", json={"name": "Битая", "template": "no_such_tpl"})
+    assert r_bad_tpl.status_code == 404
+    assert len((await client.get("/api/programs")).json()["programs"]) == before_count
+
+    # Deactivate неактивной программы не сбрасывает текущую активную.
+    p1 = (await client.post("/api/programs", json={"name": "Первая"})).json()["program"]
+    p2 = (await client.post("/api/programs", json={"name": "Вторая"})).json()["program"]
+    assert (await client.post(f"/api/programs/{p1['id']}/deactivate")).status_code == 200
+    programs = (await client.get("/api/programs")).json()["programs"]
+    assert next(p for p in programs if p["id"] == p2["id"])["active"] is True
+
+    # Лимит history и несуществующая category_id.
+    assert (await client.get("/api/history?limit=9999")).status_code == 422
+    assert (await client.post("/api/user-exercises", json={
+        "name": "Своё", "category_id": 999999, "equipment": "barbell",
+    })).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_malformed_init_data_json_and_concurrent_user_creation(client: httpx.AsyncClient):
+    """Битый JSON в initData даёт 401; параллельные первые запросы нового юзера не падают с 500."""
+    import asyncio
+
+    fields = {"auth_date": "2000000000", "user": "{bad json"}
+    check_string = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    bad_init = urllib.parse.urlencode(fields)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        r = await http.get("/api/bootstrap", headers={"X-Init-Data": bad_init})
+        assert r.status_code == 401
+
+        fresh_headers = {"X-Init-Data": sign(user_id=888_123_456, name="Новый")}
+        r1, r2 = await asyncio.gather(
+            http.get("/api/bootstrap", headers=fresh_headers),
+            http.get("/api/programs", headers=fresh_headers),
+        )
+        assert r1.status_code == 200 and r2.status_code == 200

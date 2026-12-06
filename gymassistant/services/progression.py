@@ -79,6 +79,8 @@ def _cleared(sets: Sequence, target_sets: int, target_reps: int) -> bool:
 
 def _failed(sets: Sequence, target_sets: int, target_reps: int) -> bool:
     """Провал: подходов меньше плана или где-то заметный недобор."""
+    if not sets:
+        return False
     if len(sets) < target_sets:
         return True
     return any(s.repetitions < target_reps - SHORTFALL for s in sets)
@@ -110,11 +112,12 @@ def suggest(
     # не бывает: в плане только рабочие, и меньший вес означает, что подход
     # не дожали, а не что он лёгкий.
     working = max(s.weight for s in lifted)
+    working_before = max((s.weight for s in before_previous if s.weight > 0), default=0.0)
 
     done_now = _cleared(previous, target_sets, target_reps)
     done_before = _cleared(before_previous, target_sets, target_reps)
 
-    if done_now and done_before:
+    if done_now and done_before and working_before >= working:
         return Suggestion(UP, round_to_step(working + progress_step(working, step), step))
 
     if done_now:

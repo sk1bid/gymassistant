@@ -5,6 +5,8 @@ metadata:
   namespace: gym-prod
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: gym-bot
@@ -28,6 +30,18 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
           failureThreshold: 3
+        livenessProbe:
+          httpGet: { path: /healthz, port: 8080 }
+          initialDelaySeconds: 20
+          periodSeconds: 30
+          failureThreshold: 3
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "25m"
+          limits:
+            memory: "384Mi"
+            cpu: "250m"
         env:
           - name: TOKEN
             valueFrom: { secretKeyRef: { name: bot-secrets, key: TOKEN } }
@@ -43,8 +57,6 @@ spec:
             valueFrom: { secretKeyRef: { name: bot-secrets, key: POSTGRES_PASSWORD } }
           - name: POSTGRES_DB
             valueFrom: { secretKeyRef: { name: bot-secrets, key: POSTGRES_DB } }
-          - name: DB_HOST
-            value: "postgres"
           - name: DB_PORT
             value: "5432"
           - name: PORT
@@ -53,8 +65,9 @@ spec:
             valueFrom: { secretKeyRef: { name: bot-secrets, key: DB_URL } }
           - name: ADMIN_IDS
             valueFrom: { secretKeyRef: { name: bot-secrets, key: ADMIN_IDS } }
+          # Хостовый sing-box на интерфейсе CNI k3s (без sidecar-контейнера).
           - name: PROXY_URL
-            value: "socks5://127.0.0.1:1080"
+            value: "socks5://10.42.0.1:11083"
           # Webhook не поднять: провайдер режет подсети Telegram в обе стороны,
           # входящий вызов от api.telegram.org до нас не доходит.
           - name: USE_POLLING
@@ -66,21 +79,8 @@ spec:
           # новый JS поверх старой вёрстки. Тест-контур бампает свой (?v=3) отдельно.
           - name: MINIAPP_URL
             value: "https://sk1bid.ru/gym/?v=4"
-      - name: ss-client
-        imagePullPolicy: IfNotPresent
-        image: shadowsocks/shadowsocks-libev:latest
-        command: ["ss-local"]
-        args: ["-c", "/etc/shadowsocks/config.json"]
-        volumeMounts:
-        - name: ss-config-volume
-          mountPath: /etc/shadowsocks
-          readOnly: true
       imagePullSecrets:
         - name: ghcr-auth
-      volumes:
-      - name: ss-config-volume
-        secret:
-          secretName: ss-bot-config
 ---
 apiVersion: v1
 kind: Service
@@ -96,15 +96,5 @@ spec:
       nodePort: 30080
   type: NodePort
 ---
-# Секрет ss-bot-config здесь СОЗНАТЕЛЬНО отсутствует.
-#
-# Раньше он лежал прямо в этом файле в stringData — с адресом сервера и паролем
-# Shadowsocks открытым текстом, в публичном гите. Создавайте его из окружения:
-#
-#   kubectl -n gym-prod create secret generic ss-bot-config \
-#     --from-file=config.json=./ss-config.json
-#
-# где ss-config.json не коммитится (см. .gitignore). Шаблон — в k8s/ss-config.example.json.
-#
-# ВАЖНО: старый пароль остался в истории гита, поэтому он скомпрометирован —
-# его нужно сменить на сервере Shadowsocks, а не просто убрать отсюда.
+# Прокси бота в live-кластере — хостовый sing-box (socks5://10.42.0.1:11083),
+# поэтому sidecar ss-client и secret ss-bot-config здесь больше не используются.

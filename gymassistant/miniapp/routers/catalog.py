@@ -1,5 +1,8 @@
 """Каталог упражнений: группы мышц, пресеты и личные упражнения пользователя."""
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import select
+
+from database.models import ExerciseCategory
 
 from database.orm_query import (
     orm_add_user_exercise,
@@ -81,8 +84,17 @@ async def list_user_exercises(user: CurrentUser, session: Session):
     }
 
 
+async def _ensure_category(session: Session, category_id: int) -> None:
+    found = (
+        await session.execute(select(ExerciseCategory.id).where(ExerciseCategory.id == category_id))
+    ).scalar_one_or_none()
+    if found is None:
+        raise HTTPException(404, "категория не найдена")
+
+
 @router.post("/user-exercises")
 async def create_user_exercise(body: UserExerciseIn, user: CurrentUser, session: Session):
+    await _ensure_category(session, body.category_id)
     await orm_add_user_exercise(session, {
         "name": body.name.strip(),
         "description": body.description.strip(),
@@ -105,6 +117,7 @@ async def update_user_exercise(
     user_exercise_id: int, body: UserExerciseIn, user: CurrentUser, session: Session,
 ):
     await own_user_exercise(session, user.user_id, user_exercise_id)
+    await _ensure_category(session, body.category_id)
     # orm_update_user_exercise ждёт ключ "category", а не "category_id" — так исторически.
     await orm_update_user_exercise(session, user_exercise_id, {
         "name": body.name.strip(),

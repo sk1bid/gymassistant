@@ -56,7 +56,8 @@ async def active_training(session: Session, user, training) -> dict:
     day = await orm_get_training_day(session, training.training_day_id)
     exercises = await orm_get_exercises(session, day.id) if day else []
 
-    program = await orm_get_program(session, user.actual_program_id) if user.actual_program_id else None
+    program_id = day.training_program_id if day else user.actual_program_id
+    program = await orm_get_program(session, program_id) if program_id else None
     rounds = (program.circular_rounds if program else None) or DEFAULT_CIRCULAR_ROUNDS
 
     plan = build_plan(exercises, rounds)
@@ -121,6 +122,8 @@ async def schedule(user: CurrentUser, session: Session, tz: ClientTz):
         return {"ok": True, "program": None, "days": [], "today": today_ru(tz)}
 
     program = await orm_get_program(session, user.actual_program_id)
+    if not program:
+        return {"ok": True, "program": None, "days": [], "today": today_ru(tz)}
     return {
         "ok": True,
         "program": program_json(program, user.actual_program_id),

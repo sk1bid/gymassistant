@@ -116,7 +116,6 @@ def test_new_columns_come_with_a_migration():
         "training_program.circular_rounds",
         "training_program.circular_rest_between_rounds",
         "training_program.circular_rest_between_exercise",
-        "exercise_set.reps",
     }
 
     missing = [

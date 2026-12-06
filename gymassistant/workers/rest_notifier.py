@@ -25,14 +25,15 @@
 узнавал об окончании отдыха, только заглянув в чат.
 """
 import asyncio
+import html
 import logging
 import math
 from datetime import timedelta
 
 from aiogram import Bot, F, Router, types
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import StateFilter
-from aiogram.types import ReplyKeyboardRemove
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
 
 from database.orm_extra import (
     orm_clear_rest_message,
@@ -43,9 +44,15 @@ from database.orm_extra import (
     orm_stop_rest_timer,
     utcnow,
 )
-from kbds.reply import get_keyboard
 
 REST_END_BUTTON = "🏄‍♂️ Закончить отдых"
+
+
+def _rest_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=REST_END_BUTTON)]],
+        resize_keyboard=True,
+    )
 
 # Как часто воркер просыпается. Пинги — раз в минуту, но окончание отдыха надо
 # ловить точнее, чем с минутной погрешностью.
@@ -103,12 +110,16 @@ async def rest_notifier(bot: Bot, session_maker) -> None:
     while True:
         try:
             async with session_maker() as session:
-                for timer in await orm_get_active_rest_timers(session):
-                    try:
-                        await _handle_timer(bot, session, timer)
-                    except Exception:
-                        logging.exception("таймер отдыха user_id=%s: сбой", timer.user_id)
+                timers = await orm_get_active_rest_timers(session)
 
+            for timer in timers:
+                try:
+                    async with session_maker() as session:
+                        await _handle_timer(bot, session, timer)
+                except Exception:
+                    logging.exception("таймер отдыха user_id=%s: сбой", timer.user_id)
+
+            async with session_maker() as session:
                 await _sweep_finished(bot, session)
         except Exception:
             logging.exception("воркер отдыха: сбой итерации")
@@ -120,8 +131,12 @@ async def _sweep_finished(bot: Bot, session) -> None:
     """Убирает зависшие сообщения завершённых таймеров — чтобы чат не копил «окончено»."""
     cutoff = utcnow() - timedelta(seconds=REST_DONE_TTL)
     for timer in await orm_get_stale_rest_messages(session, cutoff):
-        await _delete_quietly(bot, timer.chat_id, timer.message_id)
-        await orm_clear_rest_message(session, timer.id)
+        try:
+            await _delete_quietly(bot, timer.chat_id, timer.message_id)
+            await orm_clear_rest_message(session, timer.id)
+        except Exception:
+            await session.rollback()
+            logging.exception("уборка таймера id=%s: сбой", timer.id)
 
 
 async def _handle_timer(bot: Bot, session, timer) -> None:
@@ -136,11 +151,17 @@ async def _handle_timer(bot: Bot, session, timer) -> None:
 
     await _delete_quietly(bot, timer.chat_id, timer.message_id)
 
-    sent = await bot.send_message(
-        timer.chat_id,
-        _ping_text(left, timer.next_up),
-        reply_markup=get_keyboard(REST_END_BUTTON),
-    )
+    try:
+        sent = await bot.send_message(
+            timer.chat_id,
+            _ping_text(left, timer.next_up),
+            reply_markup=_rest_keyboard(),
+        )
+    except TelegramForbiddenError:
+        logging.info("таймер отдыха выключен: бот заблокирован user_id=%s", timer.user_id)
+        await orm_finish_rest_timer(session, timer.id)
+        return
+
     await orm_save_rest_ping(session, timer.id, sent.message_id)
 
 
@@ -174,7 +195,7 @@ def _should_ping(timer, left: int) -> bool:
 
 def _ping_text(left: int, next_up: str | None) -> str:
     head = f"Отдыхайте ещё <b>{_minutes_left(left)}</b> мин."
-    return f"{head}\n\nДальше: {next_up}" if next_up else head
+    return f"{head}\n\nДальше: {html.escape(next_up)}" if next_up else head
 
 
 async def _finish(bot: Bot, session, timer) -> None:
@@ -183,10 +204,15 @@ async def _finish(bot: Bot, session, timer) -> None:
 
     text = "🔔 Отдых окончен!"
     if timer.next_up:
-        text += f"\n\nДальше: <b>{timer.next_up}</b>"
+        text += f"\n\nДальше: <b>{html.escape(timer.next_up)}</b>"
 
     # Здесь звук нужен всегда, даже в тихом режиме: ради этого сообщения всё и затевалось.
-    sent = await bot.send_message(timer.chat_id, text, reply_markup=ReplyKeyboardRemove())
+    try:
+        sent = await bot.send_message(timer.chat_id, text, reply_markup=ReplyKeyboardRemove())
+    except TelegramForbiddenError:
+        logging.info("таймер отдыха выключен: бот заблокирован user_id=%s", timer.user_id)
+        await orm_finish_rest_timer(session, timer.id)
+        return
 
     # Запоминаем это сообщение как единственное живое сообщение таймера: следующий
     # отдых сотрёт его первым пингом, а конец тренировки — sweep по TTL. Без этого
@@ -204,3 +230,5 @@ async def _delete_quietly(bot: Bot, chat_id: int, message_id: int | None) -> Non
     except TelegramBadRequest as e:
         if "message to delete not found" not in str(e):
             logging.warning("не удалось удалить сообщение %s: %s", message_id, e)
+    except TelegramForbiddenError:
+        pass

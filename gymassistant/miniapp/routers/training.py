@@ -14,7 +14,7 @@ from database.orm_extra import (
     orm_stop_rest_timer,
     orm_update_set,
 )
-from database.orm_query import orm_add_set, orm_get_exercises, orm_get_program
+from database.orm_query import orm_add_set, orm_get_exercises, orm_get_program, orm_get_training_day
 from miniapp.db import Session
 from miniapp.deps import CurrentUser
 from miniapp.ownership import own_day, own_exercise, own_set, own_training_session
@@ -74,6 +74,12 @@ async def state(user: CurrentUser, session: Session):
     return await training_state(session, user, active)
 
 
+async def _program_for_training(session: Session, user: CurrentUser, training):
+    day = await orm_get_training_day(session, training.training_day_id)
+    program_id = day.training_program_id if day else user.actual_program_id
+    return await orm_get_program(session, program_id) if program_id else None
+
+
 @router.post("/set")
 async def add_set(body: SetIn, user: CurrentUser, session: Session):
     """
@@ -84,7 +90,18 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
     а именно так тренировка и проходит.
     """
     training = await own_training_session(session, user.user_id, parse_session_id(body.session_id))
+    if training.finished_at is not None:
+        raise HTTPException(400, "тренировка уже завершена")
+
     exercise = await own_exercise(session, user.user_id, body.exercise_id)
+    if exercise.training_day_id != training.training_day_id:
+        raise HTTPException(400, "упражнение не из этого дня")
+
+    program = await _program_for_training(session, user, training)
+    exercises = await orm_get_exercises(session, training.training_day_id)
+    plan = build_plan(exercises, (program.circular_rounds if program else None) or DEFAULT_CIRCULAR_ROUNDS)
+    done_before = await orm_get_sets_of_session(session, training.id)
+    closed = current_step(plan, done_before)
 
     await orm_add_set(session, {
         "exercise_id": exercise.id,
@@ -93,18 +110,33 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
         "training_session_id": training.id,   # UUID, а не строка — см. parse_session_id
     })
 
-    await _schedule_rest(session, user, training)
+    await _schedule_rest(
+        session, user, training,
+        closed=closed, program=program, exercises=exercises, plan=plan,
+    )
     return await training_state(session, user, training)
 
 
-async def _schedule_rest(session: Session, user: CurrentUser, training):
+async def _schedule_rest(
+    session: Session,
+    user: CurrentUser,
+    training,
+    *,
+    closed=None,
+    program=None,
+    exercises=None,
+    plan=None,
+):
     """Ставит отдых, положенный после только что закрытого шага."""
-    program = await orm_get_program(session, user.actual_program_id) if user.actual_program_id else None
+    if program is None:
+        program = await _program_for_training(session, user, training)
     if not program:
         return
 
-    exercises = await orm_get_exercises(session, training.training_day_id)
-    plan = build_plan(exercises, program.circular_rounds or DEFAULT_CIRCULAR_ROUNDS)
+    if exercises is None:
+        exercises = await orm_get_exercises(session, training.training_day_id)
+    if plan is None:
+        plan = build_plan(exercises, program.circular_rounds or DEFAULT_CIRCULAR_ROUNDS)
     done = await orm_get_sets_of_session(session, training.id)
 
     following = current_step(plan, done)
@@ -113,8 +145,8 @@ async def _schedule_rest(session: Session, user: CurrentUser, training):
         await orm_stop_rest_timer(session, user.user_id)
         return
 
-    # Подходы записываются в порядке плана, поэтому только что закрыт шаг len(done)-1.
-    closed = plan[min(len(done), len(plan)) - 1] if done else None
+    if closed is None:
+        closed = plan[min(len(done), len(plan)) - 1] if done else None
     if closed is None:
         return
 
@@ -148,9 +180,14 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
     считает rest_after по тому, каким оказался следующий шаг.
     """
     training = await own_training_session(session, user.user_id, parse_session_id(body.session_id))
-    exercise = await own_exercise(session, user.user_id, body.exercise_id)
+    if training.finished_at is not None:
+        raise HTTPException(400, "тренировка уже завершена")
 
-    program = await orm_get_program(session, user.actual_program_id) if user.actual_program_id else None
+    exercise = await own_exercise(session, user.user_id, body.exercise_id)
+    if exercise.training_day_id != training.training_day_id:
+        raise HTTPException(400, "упражнение не из этого дня")
+
+    program = await _program_for_training(session, user, training)
     exercises = await orm_get_exercises(session, training.training_day_id)
     plan = build_plan(exercises, (program.circular_rounds if program else None) or DEFAULT_CIRCULAR_ROUNDS)
     done = await orm_get_sets_of_session(session, training.id)
@@ -172,7 +209,10 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
         count = planned - done_counts(done).get(exercise.id, 0)
 
     await orm_add_skipped_sets(session, training.id, exercise.id, count)
-    await _schedule_rest(session, user, training)
+    await _schedule_rest(
+        session, user, training,
+        closed=step, program=program, exercises=exercises, plan=plan,
+    )
 
     return await training_state(session, user, training)
 

@@ -314,3 +314,62 @@ def test_ping_schedule_follows_minute_boundaries():
     assert _should_ping(Minute(), left=60) is False
     assert _should_ping(Minute(), left=30) is False
     assert _should_ping(Minute(), left=1) is False
+
+
+def test_ping_text_escapes_html():
+    text = _ping_text(120, "<Жим & тяга>")
+    assert "&lt;Жим &amp; тяга&gt;" in text
+    assert "<Жим" not in text
+
+
+@pytest.mark.anyio
+async def test_forbidden_on_ping_and_finish_deactivates_timer(db):
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+
+    class BlockedBot(FakeBot):
+        async def send_message(self, chat_id, text, reply_markup=None, disable_notification=False):
+            raise TelegramForbiddenError(
+                method=SendMessage(chat_id=chat_id, text=text),
+                message="Forbidden: bot was blocked by the user",
+            )
+
+    bot = BlockedBot()
+    await orm_start_rest_timer(db, USER_ID, USER_ID, seconds=300, next_up="Жим <1>")
+    await _handle_timer(bot, db, await advance(db, 60))
+    assert (await orm_get_rest_timer(db, USER_ID)).active is False
+
+    await orm_start_rest_timer(db, USER_ID, USER_ID, seconds=60, next_up="Жим <2>")
+    await _handle_timer(bot, db, await advance(db, 60))
+    assert (await orm_get_rest_timer(db, USER_ID)).active is False
+
+
+@pytest.mark.anyio
+async def test_timer_error_does_not_block_other_timers(db):
+    import asyncio
+    from workers.rest_notifier import rest_notifier
+
+    other_user = USER_ID + 1
+    await orm_start_rest_timer(db, USER_ID, USER_ID, seconds=60, next_up="Сломанный")
+    await orm_start_rest_timer(db, other_user, other_user, seconds=60, next_up="Живой")
+    for uid in (USER_ID, other_user):
+        timer = await orm_get_rest_timer(db, uid)
+        timer.ends_at -= timedelta(seconds=60)
+    await db.commit()
+
+    class PartialFailBot(FakeBot):
+        async def send_message(self, chat_id, text, reply_markup=None, disable_notification=False):
+            if chat_id == USER_ID:
+                raise RuntimeError("boom")
+            return await super().send_message(chat_id, text, reply_markup, disable_notification)
+
+    bot = PartialFailBot()
+    task = asyncio.create_task(rest_notifier(bot, session_maker))
+    await asyncio.sleep(0.15)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert [m["chat_id"] for m in bot.sent] == [other_user]
+    async with session_maker() as fresh:
+        assert (await orm_get_rest_timer(fresh, other_user)).active is False

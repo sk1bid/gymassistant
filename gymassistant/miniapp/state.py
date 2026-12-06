@@ -67,7 +67,8 @@ async def exercise_card(
 async def training_state(session: AsyncSession, user: User, training_session: TrainingSession) -> dict:
     """Всё, что нужно экрану тренировки, одним объектом."""
     day = await orm_get_training_day(session, training_session.training_day_id)
-    program = await orm_get_program(session, user.actual_program_id) if user.actual_program_id else None
+    program_id = day.training_program_id if day else user.actual_program_id
+    program = await orm_get_program(session, program_id) if program_id else None
     rounds = program.circular_rounds if program else DEFAULT_CIRCULAR_ROUNDS
 
     exercises = await orm_get_exercises(session, day.id) if day else []

@@ -25,8 +25,9 @@ import { escape, on, onAction, onAll, plural, render, sheet } from './../ui.js';
  * задержка на каждый символ. Ищем по всем группам вместе — помнить, дельты «жим
  * стоя» или грудь, пользователь не обязан.
  */
-export async function catalogScreen({ dayId }) {
+export async function catalogScreen({ dayId }, stale) {
   const { categories, exercises } = await api.catalog.categories();
+  if (stale?.()) return;
 
   render(`
     <h1>Добавить упражнение</h1>
@@ -127,8 +128,9 @@ async function addToDay(dayId, picked, circle = false) {
  * а круг — общий тумблер внизу, на всю пачку сразу: круговой блок и собирается
  * из подряд идущих упражнений, поодиночке его всё равно не задать.
  */
-export async function categoryScreen({ dayId, categoryId }) {
+export async function categoryScreen({ dayId, categoryId }, stale) {
   const { exercises } = await api.catalog.category(Number(categoryId));
+  if (stale?.()) return;
 
   // Ключ «вид:id», а не сам объект: id пресета и id личного упражнения — числа из
   // разных таблиц и вполне могут совпасть.
@@ -213,8 +215,9 @@ export async function categoryScreen({ dayId, categoryId }) {
 }
 
 /** Настройки упражнения в дне: подходы, повторения, круговое. */
-export async function exerciseScreen({ dayId, id }) {
+export async function exerciseScreen({ dayId, id }, stale) {
   const data = await api.day(Number(dayId));
+  if (stale?.()) return;
   const exercise = data.exercises.find((e) => e.id === Number(id));
 
   if (!exercise) return go(`/day/${dayId}`, { replace: true });
@@ -290,11 +293,12 @@ export async function exerciseScreen({ dayId, id }) {
  * упирался в тупик: создал и остался на экране списка, а добавить его в день можно
  * было только вернувшись в каталог и найдя себя среди пресетов.
  */
-export async function myExercisesScreen({ dayId } = {}) {
+export async function myExercisesScreen({ dayId } = {}, stale) {
   const [{ exercises }, { categories, equipment }] = await Promise.all([
     api.userExercises.list(),
     api.catalog.categories(),
   ]);
+  if (stale?.()) return;
 
   const categoryName = (id) => categories.find((c) => c.id === id)?.name || '';
 

@@ -20,12 +20,13 @@ import { clock, escape, on, onAction, onAll, plural, render, sheet, volume, weig
 let state = null;
 let unsubscribe = null;
 
-export async function workoutScreen(params) {
+export async function workoutScreen(params, stale) {
   const dayId = params?.dayId;
 
   state = dayId
     ? await api.training.start(Number(dayId))
     : await api.training.state();
+  if (stale?.()) return;
 
   if (!state.session_id) {
     // Тренировки нет — на этом экране делать нечего.
@@ -540,7 +541,11 @@ function drawRest() {
   // Кольцо и цифры перерисовываются на каждый тик из rest.js — там же и источник времени.
   unsubscribe?.();
   unsubscribe = rest.onTick((left, total) => {
-    if (!document.body.contains(clockNode)) return;
+    if (!document.body.contains(clockNode)) {
+      unsubscribe?.();
+      unsubscribe = null;
+      return;
+    }
 
     clockNode.textContent = clock(left);
     arc.style.strokeDashoffset = total ? C * (1 - left / total) : 0;
@@ -565,7 +570,7 @@ function drawRest() {
 }
 
 function drawFinished() {
-  const done = state.sets;
+  const done = state.sets.filter((s) => !s.skipped);
   const totalVolume = done.reduce((sum, s) => sum + s.weight * s.reps, 0);
 
   // День целиком из своего веса (турник, брусья, пресс) даёт нулевой объём —

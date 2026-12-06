@@ -1,69 +1,189 @@
-# Дашборд «Тренировки и здоровье»: то, ради чего метрики Apple Health
-# переносились из MongoDB в Postgres рядом с тренировками.
+# Дашборд «Здоровье и тренировки» — ЕДИНСТВЕННЫЙ на эти данные.
 #
-# Лежит ConfigMap'ом, а не рисуется руками в интерфейсе: под Grafana может
-# переехать, а PVC у неё один и восстанавливать панели по памяти — занятие
-# на вечер. Провайдер подхватывает всё из /etc/grafana/dashboards.
+# Устроен как светофор, а не как витрина графиков: верхняя полоса отвечает
+# на вопрос «что сегодня не так», и зелёное там можно не читать. Графики ниже
+# нужны, только когда светофор загорелся жёлтым или красным и хочется увидеть,
+# когда это началось. Поэтому плиток девять, а графиков шесть, а не наоборот.
 #
-# Панели только те, которых НЕ МОЖЕТ быть у апстрима (grafana-dashboards-hae.yaml):
-# он ходит в REST API hae-server и про тренировки не знает вовсе. Шаги и сон
-# рисует он — держать здесь свои копии значило бы разойтись с ним при первом же
-# его обновлении.
+# ТЕКУЩИЙ ДЕНЬ ЕСТЬ ВЕЗДЕ, но показан по-разному — в зависимости от того,
+# закончилась ли измеряемая величина:
+#   * ПЛИТКИ берут самый свежий день, включая текущий. База отклонений при этом
+#     считается по завершённым суткам ДО него, иначе полдень сравнивался бы
+#     с полными днями.
+#   * СОН, ПУЛЬС, HRV, ВЕС показывают сегодня наравне с остальными. Ночь уже
+#     кончилась, пульс покоя и HRV часы считают по ней же, на весы встают разово —
+#     дробить тут нечего.
+#   * ШАГИ и ЭНЕРГИЯ выносят сегодня ОТДЕЛЬНОЙ СЕРИЕЙ серого цвета. Они растут
+#     до вечера, и одним цветом с завершёнными сутками сегодняшний столбик
+#     читался бы как провал — та самая ложная «яма» справа, с которой всё
+#     началось. Серый значит «судить рано», а не «плохо».
+# Раньше графики отсекали текущий день целиком. Это было честно, но неудобно:
+# посмотреть, как спалось этой ночью, было негде. Стало возможно, когда синк
+# перевели на ежечасный, — до этого данных за сегодня в Postgres просто не было.
 #
-# ЛОВУШКА ДАННЫХ, которая тут обойдена явно: гранулярность метрики непостоянна.
-# До 8 августа 2026 приезжали суточные итоги, после — поминутные записи. Поэтому
-# пульс покоя и HRV агрегируются по дате явно (avg за сутки), а не рисуются
-# «как есть»: иначе график менял бы плотность точек на ровном месте.
+# ОТСЮДА ЖЕ ТРЕБОВАНИЕ К СИНХРОНИЗАЦИИ. Плитки не могут быть свежее, чем
+# gym-health-sync (health-sync-cronjob.yaml), поэтому он переведён на ЕЖЕЧАСНЫЙ
+# прогон. Возраст данных вынесен первой плиткой во всю ширину: пока она зелёная,
+# «шаги сегодня» действительно про сегодня, а красная означает, что все цифры
+# ниже относятся к моменту последнего успешного синка.
 #
-# Вторая ловушка — что источники нельзя складывать (один день считают и телефон,
-# и часы: 19 июня 3270 против 5200 шагов) — здесь не всплывает: вес, пульс покоя
-# и HRV приходят с одного устройства. Она ждёт всякого, кто добавит сюда шаги
-# или энергию.
+# ИСТОЧНИК ОДИН — Postgres. Читать здоровье напрямую из hae-server (Infinity,
+# MongoDB) было свежее, но «своя норма за 30 дней» без SQL не считается вовсе,
+# пояс приходилось разворачивать на стороне Grafana, а две панели рядом
+# показывали разную последнюю дату.
+#
+# ВЕРХНЕМУ ФИЛЬТРУ ПОДЧИНЯЕТСЯ ВСЁ — плитки, графики и недельные панели.
+# Собственных окон (`timeFrom`) не осталось ни у одной панели: «год» у состава
+# тела и «последние 8/12 недель» у тренировок были удобны поодиночке, но рядом
+# читались как поломка — период меняешь, а три панели не реагируют.
+#
+# У НЕДЕЛЬ ФИЛЬТР ПРИМЕНЯЕТСЯ НЕ К СТРОКАМ, А К НЕДЕЛЯМ ЦЕЛИКОМ. Наивный
+# `$__timeFilter` по подходам резал неделю посередине, и столбик «17.08»
+# показывал 3490 кг вместо 17 358 — впятеро меньше, без единого признака, что
+# это обрезок. Поэтому суммы считаются по всей истории, а фильтр (макрос WHOLE)
+# оставляет только те недели, которые ЦЕЛИКОМ лежат внутри периода и уже
+# закончились. Цена — крайние недели периода не показываются; это честнее,
+# чем показать их вчетверо ниже правды.
+#
+# «Своя норма» у плиток теперь считается по остальным дням ВЫБРАННОГО ПЕРИОДА,
+# а не по жёстким 30 суткам. Отсюда период по умолчанию 90 дней, а не 30:
+# на месяце база отклонений становится шумной, а у веса остаётся одна точка.
+#
+# ЕДИНСТВЕННОЕ ИСКЛЮЧЕНИЕ — плитка «Свежесть данных». Она про состояние
+# синхронизации, а не про данные за период; фильтровать её диапазоном
+# бессмысленно, и на самой панели это написано.
+#
+# МЕРЯЕТ ОНА ОТСТАВАНИЕ В СУТКАХ, а не часы с последнего прогона, и это
+# не лень. Первая версия считала `now() - max(greatest(created, updated))`
+# и врала: апсерт в sync_health НЕ трогает колонку `updated`, она ставится
+# один раз при вставке строки. Проверено на живых данных — синк отработал
+# 11 минут назад, значение step_count за сегодня обновилось с 18 321 до
+# 21 964, а created и updated у этой строки так и остались утренними.
+# «Часы с последней записи» росли бы до суток при полностью исправном
+# ежечасном синке и красили панель красным без повода.
+#
+# Отставание в днях от этого не зависит: либо сегодняшний бакет в базе есть,
+# либо нет. Цена — внутрисуточный простой (синк встал в полдень) панель
+# не увидит. Чинится однострочником в боте: добавить `updated` в SET-часть
+# on_conflict_do_update в database/orm_health.py. Тогда можно вернуть часы.
+#
+# ЧАСОВОЙ ПОЯС ПРИБИТ ГВОЗДЯМИ (Asia/Krasnoyarsk, UTC+7 без перевода стрелок) —
+# и в поле timezone, и в каждом запросе. Суточные итоги Apple Health лежат
+# в базе на локальной полуночи, то есть на 17:00 UTC; `date_trunc('week',
+# measured_at)` без конверсии отправлял метрику за местный понедельник
+# в ПРЕДЫДУЩУЮ неделю, разъезжаясь с тренировками.
+#
+# ПОДПИСЬ НЕДЕЛИ — С ТЕКСТОВЫМ ПРЕФИКСОМ («нед. 17.08»), и это не украшение.
+# Чистое `to_char(wk, 'DD.MM')` даёт «17.08», Grafana принимает такую строку
+# за число и рисует на оси «17.1 kg», применив к подписи единицу измерения.
+#
+# ЭНЕРГИЯ ДЕЛИТСЯ НА 4.184 прямо в запросе. Apple Health отдаёт килоджоули,
+# а на часах человек видит килокалории, и 3120 кДж вместо привычных 750 ккал
+# ничего ему не говорят.
+#
+# СОСТАВ ТЕЛА ВМЕСТО «ВЕС И ПРОЦЕНТ ЖИРА». Процент жира на второй оси повторял
+# форму веса и читался как вторая копия той же линии. Теперь три линии в одних
+# килограммах: вес, жировая масса (вес × процент) и сухая (остаток) — видно,
+# во что именно ушёл набор.
+#
+# ЧЕГО ЗДЕСЬ НЕТ НАМЕРЕННО: шума, частоты дыхания, минут тренировок по версии
+# часов и этажей — пользователь их не смотрит. Пульса Min/Avg/Max за сутки —
+# дублировал пульс покоя. Базовой энергии — почти константа. Дистанции
+# ходьбы — повторяет шаги один в один.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: grafana-dashboard-gym
   namespace: monitoring
 data:
-  gym.json: |
+  health-gym.json: |
     {
       "uid": "gym-health",
-      "title": "Тренировки и здоровье",
+      "title": "Здоровье и тренировки",
+      "description": "Верхняя полоса — вердикт: зелёное можно не читать, жёлтое и красное объясняют себя в подсказке. Ниже графики за тот же период.\n\nВЕРХНЕМУ ФИЛЬТРУ ПОДЧИНЯЕТСЯ ВСЁ — и плитки, и недельные панели. Плитки берут последний день периода, «своя норма» считается по остальным дням того же периода. Исключение одно и подписано на самой панели: «Свежесть данных» — она про состояние синхронизации, а не про данные.\n\nТекущий день показан везде. Там, где величина ещё набирается (шаги, энергия), он вынесен отдельной серой серией: судить о нём рано.\n\nИсточник один — Postgres, метрики Apple Health переносит туда gym-health-sync.",
       "tags": [
+        "health",
         "gym"
       ],
-      "timezone": "browser",
+      "timezone": "Asia/Krasnoyarsk",
+      "weekStart": "monday",
+      "editable": true,
+      "graphTooltip": 1,
       "schemaVersion": 39,
       "version": 1,
-      "refresh": "",
+      "refresh": "30m",
       "time": {
-        "from": "now-1y",
+        "from": "now-90d",
         "to": "now"
+      },
+      "templating": {
+        "list": [
+          {
+            "name": "metric",
+            "label": "Метрика",
+            "type": "custom",
+            "hide": 0,
+            "includeAll": false,
+            "multi": false,
+            "query": "active_energy,apple_exercise_time,apple_sleeping_wrist_temperature,apple_stand_hour,apple_stand_time,basal_energy_burned,blood_oxygen_saturation,body_fat_percentage,environmental_audio_exposure,flights_climbed,handwashing,headphone_audio_exposure,heart_rate_variability,physical_effort,respiratory_rate,resting_heart_rate,six_minute_walking_test_distance,stair_speed_down,stair_speed_up,step_count,time_in_daylight,vo2_max,walking_asymmetry_percentage,walking_double_support_percentage,walking_heart_rate_average,walking_running_distance,walking_speed,walking_step_length,weight_body_mass",
+            "options": [],
+            "current": {
+              "selected": true,
+              "text": "physical_effort",
+              "value": "physical_effort"
+            }
+          }
+        ]
+      },
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          },
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "gym-postgres"
+            },
+            "enable": true,
+            "hide": false,
+            "iconColor": "#37872D",
+            "name": "Тренировки",
+            "target": {
+              "refId": "Anno",
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT ts.date AT TIME ZONE 'UTC' AS time, coalesce(round(sum(s.weight * s.repetitions)::numeric)::text || ' кг', 'тренировка без подходов') AS text FROM training_session ts LEFT JOIN \"set\" s ON s.training_session_id = ts.id AND NOT s.skipped WHERE ts.user_id = 851690283 AND $__timeFilter(ts.date) GROUP BY 1 ORDER BY 1"
+            }
+          }
+        ]
       },
       "panels": [
         {
-          "type": "barchart",
-          "title": "Объём тренировок по неделям",
-          "description": "Тоннаж — сумма вес × повторения. Пропущенные подходы не в счёт: человек их не поднял.",
+          "id": 1,
+          "type": "stat",
+          "title": "Свежесть данных",
+          "description": "На сколько СУТОК отстаёт база от сегодняшнего дня. Метрики переносит в Postgres CronJob gym-health-sync (ежечасно), и весь дашборд читает только оттуда.\n\nМеряется именно отставание в днях, а не часы с последнего прогона, и вот почему: апсерт синхронизатора НЕ трогает колонку updated — она ставится один раз при вставке строки. Значит «часы с последней записи» росли бы до суток при полностью исправном ежечасном синке. Отставание в днях от этого не зависит и врать не может.\n\nЕДИНСТВЕННАЯ панель вне верхнего фильтра: она про состояние синхронизации, а не про данные за период. Диагностика при красном: kubectl -n gym-prod get cronjob gym-health-sync",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "gym-postgres"
           },
           "gridPos": {
-            "h": 9,
+            "h": 3,
             "w": 24,
             "x": 0,
             "y": 0
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "kg",
-              "custom": {
-                "fillOpacity": 80
-              }
-            },
-            "overrides": []
-          },
           "targets": [
             {
               "refId": "A",
@@ -71,35 +191,100 @@ data:
                 "type": "grafana-postgresql-datasource",
                 "uid": "gym-postgres"
               },
-              "format": "time_series",
+              "format": "table",
+              "editorMode": "code",
               "rawQuery": true,
-              "rawSql": "SELECT date_trunc('week', ts.date) AS time, sum(s.weight * s.repetitions) AS \"тоннаж\" FROM training_session ts JOIN \"set\" s ON s.training_session_id = ts.id WHERE NOT s.skipped AND $__timeFilter(ts.date) GROUP BY 1 ORDER BY 1"
+              "rawSql": "SELECT ((now() AT TIME ZONE 'Asia/Krasnoyarsk')::date - max((measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date))::int AS value FROM health_metric"
             }
-          ]
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#37872D",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 1
+                  },
+                  {
+                    "color": "#E02F44",
+                    "value": 2
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "данные включают сегодня",
+                      "color": "#37872D",
+                      "index": 0
+                    },
+                    "1": {
+                      "text": "отстают на день — синк пропустил прогон",
+                      "color": "#FF9830",
+                      "index": 1
+                    }
+                  }
+                },
+                {
+                  "type": "range",
+                  "options": {
+                    "from": 2,
+                    "to": null,
+                    "result": {
+                      "text": "синхронизация встала",
+                      "color": "#E02F44",
+                      "index": 2
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
         },
         {
-          "type": "timeseries",
-          "title": "Вес тела",
-          "description": "Замеры редкие — человек встаёт на весы не каждый день, поэтому точки соединены линией.",
+          "id": 2,
+          "type": "stat",
+          "title": "Сон прошлой ночью · норма ≥ 7 ч",
+          "description": "Глубокий + основной + REM за последнюю ночь. Время в кровати без сна не считается. Меньше 6 ч — красный, 6–7 — жёлтый.",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "gym-postgres"
           },
           "gridPos": {
-            "h": 8,
-            "w": 12,
+            "h": 5,
+            "w": 3,
             "x": 0,
-            "y": 9
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "kg",
-              "custom": {
-                "spanNulls": true,
-                "showPoints": "always"
-              }
-            },
-            "overrides": []
+            "y": 3
           },
           "targets": [
             {
@@ -108,46 +293,284 @@ data:
                 "type": "grafana-postgresql-datasource",
                 "uid": "gym-postgres"
               },
-              "format": "time_series",
+              "format": "table",
+              "editorMode": "code",
               "rawQuery": true,
-              "rawSql": "SELECT measured_at AS time, value AS \"вес\" FROM health_metric WHERE name = 'weight_body_mass' AND $__timeFilter(measured_at) ORDER BY 1"
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), s AS (SELECT d, sum(value) AS h FROM m WHERE name = 'sleep_analysis' AND field IN ('core','rem','deep') GROUP BY d) SELECT h AS value FROM s ORDER BY d DESC LIMIT 1"
             }
-          ]
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: ч",
+              "decimals": 1,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 6
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": 7
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
         },
         {
-          "type": "timeseries",
-          "title": "Пульс покоя и HRV",
-          "description": "Сигнал восстановления: пульс покоя вверх и HRV вниз обычно означают, что организм ещё не отдохнул.",
+          "id": 3,
+          "type": "stat",
+          "title": "Глубокий сон · норма 13–23 %",
+          "description": "Доля глубокой фазы за ту же ночь. Именно она отвечает за физическое восстановление. Ниже 13 % — жёлтый, ниже 10 % — красный.",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "gym-postgres"
           },
           "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 9
+            "h": 5,
+            "w": 3,
+            "x": 3,
+            "y": 3
           },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), s AS (SELECT d, sum(value) FILTER (WHERE field = 'deep') AS deep, sum(value) FILTER (WHERE field IN ('core','rem','deep')) AS tot FROM m WHERE name = 'sleep_analysis' GROUP BY d) SELECT round(100 * deep / nullif(tot, 0)) AS value FROM s ORDER BY d DESC LIMIT 1"
+            }
+          ],
           "fieldConfig": {
             "defaults": {
-              "custom": {
-                "spanNulls": true
-              }
+              "unit": "percent",
+              "decimals": 0,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 10
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": 13
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Пульс покоя",
+          "description": "Последнее измерение за выбранный период. Фон сравнивает его со средним за предыдущие дни периода. От +2 уд/мин — оранжевый, от +5 — красный. Серый — мало данных для сравнения.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 6,
+            "y": 3
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), r AS (SELECT d, value FROM m WHERE name = 'resting_heart_rate' AND field = 'qty'), last AS (SELECT d, value FROM r ORDER BY d DESC LIMIT 1), base AS (SELECT avg(value) AS v FROM r WHERE d < (SELECT d FROM last)), reading AS (\n    SELECT last.value, round((last.value - base.v)::numeric, 1) AS delta FROM last CROSS JOIN base\n)\nSELECT CASE\n    WHEN delta IS NULL THEN 'Нет базы'\n    WHEN delta >= 5 THEN 'Диапазон 3'\n    WHEN delta >= 2 THEN 'Диапазон 2'\n    ELSE 'Диапазон 1'\nEND AS status, value FROM reading"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: уд/мин",
+              "decimals": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#808080"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#37872D",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 2
+                  },
+                  {
+                    "color": "#E02F44",
+                    "value": 5
+                  }
+                ]
+              },
+              "mappings": []
             },
             "overrides": [
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "HRV, мс"
+                  "options": "Диапазон 1"
                 },
                 "properties": [
                   {
-                    "id": "custom.axisPlacement",
-                    "value": "right"
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872D"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 2"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FF9830"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 3"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#E02F44"
+                    }
                   }
                 ]
               }
             ]
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "value",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          },
+          "transformations": [
+            {
+              "id": "rowsToFields",
+              "options": {
+                "mappings": [
+                  {
+                    "fieldName": "status",
+                    "handlerKey": "field.name"
+                  },
+                  {
+                    "fieldName": "value",
+                    "handlerKey": "field.value"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "Вариабельность пульса (HRV)",
+          "description": "Последнее измерение за выбранный период. Фон сравнивает его со средним за предыдущие дни периода. Ниже −5 % — оранжевый, ниже −15 % — красный. Серый — мало данных для сравнения.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 9,
+            "y": 3
           },
           "targets": [
             {
@@ -156,33 +579,658 @@ data:
                 "type": "grafana-postgresql-datasource",
                 "uid": "gym-postgres"
               },
-              "format": "time_series",
+              "format": "table",
+              "editorMode": "code",
               "rawQuery": true,
-              "rawSql": "SELECT date_trunc('day', measured_at) AS time, avg(value) AS \"пульс покоя\" FROM health_metric WHERE name = 'resting_heart_rate' AND $__timeFilter(measured_at) GROUP BY 1 ORDER BY 1"
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "grafana-postgresql-datasource",
-                "uid": "gym-postgres"
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), r AS (SELECT d, value FROM m WHERE name = 'heart_rate_variability' AND field = 'qty'), last AS (SELECT d, value FROM r ORDER BY d DESC LIMIT 1), base AS (SELECT avg(value) AS v FROM r WHERE d < (SELECT d FROM last)), reading AS (\n    SELECT last.value, round(100 * (last.value - base.v) / nullif(base.v, 0)) AS delta FROM last CROSS JOIN base\n)\nSELECT CASE\n    WHEN delta IS NULL THEN 'Нет базы'\n    WHEN delta >= -5 THEN 'Диапазон 3'\n    WHEN delta >= -15 THEN 'Диапазон 2'\n    ELSE 'Диапазон 1'\nEND AS status, value FROM reading"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: мс",
+              "decimals": 1,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#808080"
               },
-              "format": "time_series",
-              "rawQuery": true,
-              "rawSql": "SELECT date_trunc('day', measured_at) AS time, avg(value) AS \"HRV, мс\" FROM health_metric WHERE name = 'heart_rate_variability' AND $__timeFilter(measured_at) GROUP BY 1 ORDER BY 1"
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": -15
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": -5
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 1"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#E02F44"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 2"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FF9830"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 3"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872D"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "value",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          },
+          "transformations": [
+            {
+              "id": "rowsToFields",
+              "options": {
+                "mappings": [
+                  {
+                    "fieldName": "status",
+                    "handlerKey": "field.name"
+                  },
+                  {
+                    "fieldName": "value",
+                    "handlerKey": "field.value"
+                  }
+                ]
+              }
             }
           ]
         },
         {
-          "type": "table",
-          "title": "Неделя: тренировки против здоровья",
-          "description": "Тот самый join, ради которого метрики переехали в Postgres. FULL JOIN, потому что неделя может быть с тренировками и без замеров, и наоборот.",
+          "id": 6,
+          "type": "stat",
+          "title": "Температура запястья",
+          "description": "Последнее измерение за выбранный период. Фон сравнивает его со средним за предыдущие дни периода. От +0,30 °C — оранжевый, от +0,60 °C — красный. Серый — мало данных для сравнения.",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "gym-postgres"
           },
           "gridPos": {
-            "h": 10,
+            "h": 5,
+            "w": 3,
+            "x": 12,
+            "y": 3
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), r AS (SELECT d, value FROM m WHERE name = 'apple_sleeping_wrist_temperature' AND field = 'qty'), last AS (SELECT d, value FROM r ORDER BY d DESC LIMIT 1), base AS (SELECT avg(value) AS v FROM r WHERE d < (SELECT d FROM last)), reading AS (\n    SELECT last.value, round((last.value - base.v)::numeric, 2) AS delta FROM last CROSS JOIN base\n)\nSELECT CASE\n    WHEN delta IS NULL THEN 'Нет базы'\n    WHEN delta >= 0.6 THEN 'Диапазон 3'\n    WHEN delta >= 0.3 THEN 'Диапазон 2'\n    ELSE 'Диапазон 1'\nEND AS status, value FROM reading"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: °C",
+              "decimals": 2,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#808080"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#37872D",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 0.3
+                  },
+                  {
+                    "color": "#E02F44",
+                    "value": 0.6
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 1"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872D"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 2"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FF9830"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Диапазон 3"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#E02F44"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "value",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          },
+          "transformations": [
+            {
+              "id": "rowsToFields",
+              "options": {
+                "mappings": [
+                  {
+                    "fieldName": "status",
+                    "handlerKey": "field.name"
+                  },
+                  {
+                    "fieldName": "value",
+                    "handlerKey": "field.value"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "stat",
+          "title": "SpO₂ прошлой ночью · норма ≥ 95 %",
+          "description": "Насыщение крови кислородом за последнюю ночь. Ниже 95 % — жёлтый, ниже 93 % — красный. Разовый провал обычно артефакт датчика на запястье; тревожит стабильно низкое.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 15,
+            "y": 3
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT round(value::numeric, 1) AS value FROM m WHERE name = 'blood_oxygen_saturation' AND field = 'qty' ORDER BY d DESC LIMIT 1"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "decimals": 1,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 93
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": 95
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
+        },
+        {
+          "id": 8,
+          "type": "stat",
+          "title": "Шаги сегодня · цель 12 000",
+          "description": "Накопленное за ТЕКУЩИЙ день — число растёт до вечера. Меньше 5 000 — красный. На графике ниже это же число стоит последним серым столбиком.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 18,
+            "y": 3
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT round(value::numeric) AS value FROM m WHERE name = 'step_count' AND field = 'qty' ORDER BY d DESC LIMIT 1"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 5000
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": 12000
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
+        },
+        {
+          "id": 9,
+          "type": "stat",
+          "title": "Дней без зала",
+          "description": "С последней тренировки в боте. 3–4 дня — жёлтый, 5 и больше — красный.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 21,
+            "y": 3
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT ((now() AT TIME ZONE 'Asia/Krasnoyarsk')::date - max((ts.date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date))::int AS value FROM training_session ts WHERE ts.user_id = 851690283 AND $__timeFilter(ts.date)"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: дн.",
+              "decimals": 0,
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#37872D",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 3
+                  },
+                  {
+                    "color": "#E02F44",
+                    "value": 5
+                  }
+                ]
+              },
+              "mappings": []
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "textMode": "auto",
+            "wideLayout": true,
+            "percentChangeColorMode": "standard",
+            "showPercentChange": false
+          }
+        },
+        {
+          "id": 12,
+          "type": "row",
+          "title": "Сон",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
             "w": 24,
+            "x": 0,
+            "y": 8
+          },
+          "panels": []
+        },
+        {
+          "id": 13,
+          "type": "barchart",
+          "title": "Фазы сна",
+          "description": "Столбцы сложены, поэтому высота столбика И ЕСТЬ длительность сна за ночь. Пробуждения сюда намеренно не входят — иначе плохая ночь выглядела бы высоким столбиком.\n\nПоследний столбик — прошлая ночь: она уже закончилась, дробить её на «полную» и «неполную» не нужно, в отличие от шагов и энергии.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT (d::timestamp AT TIME ZONE 'Asia/Krasnoyarsk') AS time, sum(value) FILTER (WHERE field = 'deep') AS \"Глубокий\", sum(value) FILTER (WHERE field = 'core') AS \"Основной\", sum(value) FILTER (WHERE field = 'rem') AS \"REM\" FROM m WHERE name = 'sleep_analysis' GROUP BY d ORDER BY d"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: ч",
+              "color": {
+                "mode": "fixed"
+              },
+              "custom": {
+                "lineWidth": 0,
+                "fillOpacity": 85,
+                "gradientMode": "none",
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisBorderShow": false,
+                "axisColorMode": "text",
+                "axisCenteredZero": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 1
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Глубокий"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#1F60C4"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Основной"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#5794F2"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "REM"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8AB8FF"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "orientation": "auto",
+            "barRadius": 0,
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "showValue": "auto",
+            "stacking": "normal",
+            "fullHighlight": false,
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 100,
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none",
+              "hideZeros": false
+            }
+          }
+        },
+        {
+          "id": 15,
+          "type": "row",
+          "title": "Активность",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 17
+          },
+          "panels": []
+        },
+        {
+          "id": 16,
+          "type": "barchart",
+          "title": "Шаги",
+          "description": "Цвет столбика — выполнение цели: красный до 5 000, жёлтый до 12 000, зелёный выше. Последний столбик СЕРЫЙ — это сегодняшний день, он ещё набирается и до вечера будет расти. Цвет ему не присваивается намеренно: до конца суток судить не о чем.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
             "x": 0,
             "y": 18
           },
@@ -194,8 +1242,634 @@ data:
                 "uid": "gym-postgres"
               },
               "format": "table",
+              "editorMode": "code",
               "rawQuery": true,
-              "rawSql": "WITH vol AS (SELECT date_trunc('week', ts.date) AS wk, count(DISTINCT ts.id) AS sessions, round(sum(s.weight * s.repetitions)::numeric) AS tonnage FROM training_session ts JOIN \"set\" s ON s.training_session_id = ts.id WHERE NOT s.skipped AND $__timeFilter(ts.date) GROUP BY 1), hp AS (SELECT date_trunc('week', measured_at) AS wk, round(avg(value) FILTER (WHERE name = 'weight_body_mass')::numeric, 1) AS weight_kg, round(avg(value) FILTER (WHERE name = 'resting_heart_rate')::numeric) AS rhr, round(avg(value) FILTER (WHERE name = 'heart_rate_variability')::numeric) AS hrv FROM health_metric WHERE $__timeFilter(measured_at) GROUP BY 1) SELECT to_char(coalesce(vol.wk, hp.wk), 'YYYY-MM-DD') AS \"неделя\", vol.sessions AS \"тренировок\", vol.tonnage AS \"тоннаж\", hp.weight_kg AS \"вес\", hp.rhr AS \"пульс покоя\", hp.hrv AS \"HRV\" FROM vol FULL JOIN hp USING (wk) ORDER BY 1 DESC"
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT (d::timestamp AT TIME ZONE 'Asia/Krasnoyarsk') AS time, max(value) FILTER (WHERE d < (now() AT TIME ZONE 'Asia/Krasnoyarsk')::date) AS \"Шаги\", max(value) FILTER (WHERE d = (now() AT TIME ZONE 'Asia/Krasnoyarsk')::date) AS \"Сегодня, день идёт\" FROM m WHERE name = 'step_count' AND field = 'qty' GROUP BY d ORDER BY d"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "lineWidth": 0,
+                "fillOpacity": 85,
+                "gradientMode": "none",
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisBorderShow": false,
+                "axisColorMode": "text",
+                "axisCenteredZero": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#E02F44",
+                    "value": null
+                  },
+                  {
+                    "color": "#FF9830",
+                    "value": 5000
+                  },
+                  {
+                    "color": "#37872D",
+                    "value": 12000
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Сегодня, день идёт"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#6E6E6E"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "orientation": "auto",
+            "barRadius": 0,
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "showValue": "auto",
+            "stacking": "none",
+            "fullHighlight": false,
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 100,
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none",
+              "hideZeros": false
+            }
+          }
+        },
+        {
+          "id": 17,
+          "type": "timeseries",
+          "title": "Активная энергия",
+          "description": "То же число, что кольцо «Движение» на часах. Последний столбик серый — сегодняшний день, он ещё растёт. Apple Health отдаёт его в килоджоулях, здесь оно поделено на 4.184 и показано в килокалориях. Базовый обмен сюда не входит: он почти постоянный и на графике был бы прямой линией.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 18
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "time_series",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT (d::timestamp AT TIME ZONE 'Asia/Krasnoyarsk') AS time, round((max(value) FILTER (WHERE d < (now() AT TIME ZONE 'Asia/Krasnoyarsk')::date) / 4.184)::numeric) AS \"Активная энергия\", round((max(value) FILTER (WHERE d = (now() AT TIME ZONE 'Asia/Krasnoyarsk')::date) / 4.184)::numeric) AS \"Сегодня, день идёт\" FROM m WHERE name = 'active_energy' AND field = 'qty' GROUP BY d ORDER BY d"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: ккал",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "bars",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "auto",
+                "pointSize": 6,
+                "spanNulls": true,
+                "barAlignment": 0,
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisBorderShow": false,
+                "axisColorMode": "text",
+                "axisCenteredZero": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Активная энергия"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FF9830"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Сегодня, день идёт"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#6E6E6E"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "calcs": [
+                "mean",
+                "max"
+              ],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none",
+              "hideZeros": false
+            }
+          }
+        },
+        {
+          "id": 18,
+          "type": "row",
+          "title": "Тренировки",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 26
+          },
+          "panels": []
+        },
+        {
+          "id": 19,
+          "type": "barchart",
+          "title": "Объём по неделям",
+          "description": "Тоннаж = вес × повторения, пропущенные подходы не в счёт.\n\nПодчиняется верхнему фильтру, но показывает ТОЛЬКО недели, целиком попавшие в период. Половинки не рисуются намеренно: обрезанная неделя выглядит как провал объёма, которого не было — на «17.08» так получалось 3490 кг вместо настоящих 17 358. Поэтому крайние недели периода и текущая, ещё не закончившаяся, в график не попадают.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 27
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT 'нед. ' || to_char(wk, 'DD.MM') AS \"неделя\", tonnage AS \"тоннаж\" FROM ( SELECT date_trunc('week', ts.date AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk') AS wk, round(sum(s.weight * s.repetitions)::numeric) AS tonnage FROM training_session ts JOIN \"set\" s ON s.training_session_id = ts.id WHERE ts.user_id = 851690283 AND NOT s.skipped GROUP BY 1) t WHERE wk >= (($__timeFrom()) AT TIME ZONE 'Asia/Krasnoyarsk') AND wk + interval '7 days' <= (LEAST($__timeTo(), now()) AT TIME ZONE 'Asia/Krasnoyarsk') ORDER BY wk"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "kg",
+              "color": {
+                "mode": "fixed"
+              },
+              "custom": {
+                "lineWidth": 0,
+                "fillOpacity": 85,
+                "gradientMode": "none",
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisBorderShow": false,
+                "axisColorMode": "text",
+                "axisCenteredZero": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "тоннаж"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872D"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "orientation": "auto",
+            "barRadius": 0,
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "showValue": "always",
+            "stacking": "none",
+            "fullHighlight": false,
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 100,
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none",
+              "hideZeros": false
+            },
+            "xField": "неделя"
+          }
+        },
+        {
+          "id": 21,
+          "type": "row",
+          "title": "Тело",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 36
+          },
+          "panels": []
+        },
+        {
+          "id": 22,
+          "type": "timeseries",
+          "title": "Состав тела",
+          "description": "Три линии в одних килограммах, поэтому сравнимы напрямую. Процент жира сам по себе не показан намеренно: он повторял форму веса и читался как вторая копия той же линии. Вместо него — жировая масса (вес × процент) и сухая (остаток). Набор в сухой массе при ровной жировой — то, ради чего ходят в зал; обратное — наоборот.\n\nВзвешивания редкие — раз в несколько недель, поэтому на коротком периоде здесь будет одна-две точки или ни одной: своего окна у панели больше нет, она подчиняется верхнему фильтру. Разрыв линии означает, что в этот период не взвешивались, а не что вес стоял.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "gym-postgres"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 37
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "format": "time_series",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)), w AS (SELECT d, max(value) FILTER (WHERE name = 'weight_body_mass') AS kg, max(value) FILTER (WHERE name = 'body_fat_percentage') AS fat FROM m WHERE name IN ('weight_body_mass','body_fat_percentage') AND field = 'qty' GROUP BY d) SELECT (d::timestamp AT TIME ZONE 'Asia/Krasnoyarsk') AS time, round(kg::numeric, 1) AS \"Вес\", round((kg * (1 - fat / 100))::numeric, 1) AS \"Сухая масса\", round((kg * fat / 100)::numeric, 1) AS \"Жировая масса\" FROM w WHERE kg IS NOT NULL ORDER BY d"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "kg",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "showPoints": "always",
+                "pointSize": 6,
+                "spanNulls": 2592000000,
+                "barAlignment": 0,
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisBorderShow": false,
+                "axisColorMode": "text",
+                "axisCenteredZero": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 1
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Вес"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FF9830"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 3
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Сухая масса"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872D"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Жировая масса"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#FADE2A"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "calcs": [
+                "first",
+                "last",
+                "min",
+                "max"
+              ],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none",
+              "hideZeros": false
+            }
+          }
+        },
+        {
+          "id": 24,
+          "type": "row",
+          "title": "Любая другая метрика",
+          "collapsed": true,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 45
+          },
+          "panels": [
+            {
+              "id": 23,
+              "type": "timeseries",
+              "title": "$metric",
+              "description": "Список наверху переключает метрику. Здесь только те, у которых одно число в сутки: сон и пульс устроены сложнее и живут в своих панелях выше.",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "gym-postgres"
+              },
+              "gridPos": {
+                "h": 10,
+                "w": 24,
+                "x": 0,
+                "y": 46
+              },
+              "targets": [
+                {
+                  "refId": "A",
+                  "datasource": {
+                    "type": "grafana-postgresql-datasource",
+                    "uid": "gym-postgres"
+                  },
+                  "format": "time_series",
+                  "editorMode": "code",
+                  "rawQuery": true,
+                  "rawSql": "WITH m AS (SELECT (measured_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Krasnoyarsk')::date AS d, name, field, value FROM health_metric WHERE $__timeFilter(measured_at)) SELECT (d::timestamp AT TIME ZONE 'Asia/Krasnoyarsk') AS time, max(value) AS \"$metric\" FROM m WHERE name = '$metric' AND field = 'qty' GROUP BY d ORDER BY d"
+                }
+              ],
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "bars",
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "fillOpacity": 70,
+                    "gradientMode": "none",
+                    "showPoints": "auto",
+                    "pointSize": 6,
+                    "spanNulls": true,
+                    "barAlignment": 0,
+                    "axisPlacement": "auto",
+                    "axisLabel": "",
+                    "axisBorderShow": false,
+                    "axisColorMode": "text",
+                    "axisCenteredZero": false,
+                    "scaleDistribution": {
+                      "type": "linear"
+                    },
+                    "hideFrom": {
+                      "legend": false,
+                      "tooltip": false,
+                      "viz": false
+                    },
+                    "insertNulls": false,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    },
+                    "thresholdsStyle": {
+                      "mode": "off"
+                    }
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "text",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "mappings": []
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "$metric"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "mode": "fixed",
+                          "fixedColor": "#3D71D9"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "options": {
+                "legend": {
+                  "calcs": [
+                    "mean",
+                    "max"
+                  ],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "mode": "multi",
+                  "sort": "none",
+                  "hideZeros": false
+                }
+              }
             }
           ]
         }

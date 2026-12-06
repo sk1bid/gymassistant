@@ -23,9 +23,12 @@ class DataBaseSession(BaseMiddleware):
             result = await handler(event, data)
         elapsed_time = time.time() - start_time
         if elapsed_time > 1:
+            inner = getattr(event, "event", event)
+            user = getattr(inner, "from_user", None)
+            uid = user.id if user else "N/A"
             logging.warning(
                 f"Длительная обработка события {event.__class__.__name__} "
-                f"от пользователя {event.from_user.id if hasattr(event, 'from_user') else 'N/A'}: "
+                f"от пользователя {uid}: "
                 f"{elapsed_time:.3f} секунд"
             )
         return result

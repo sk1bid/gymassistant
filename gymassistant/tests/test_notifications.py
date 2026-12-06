@@ -722,3 +722,43 @@ def test_missed_day_is_silent_for_someone_long_gone():
                         last_training=MONDAY - timedelta(days=2),
                         missed=Missed(day_id=1, name="Суббота", days_ago=1))
     assert kinds(plan(active_user)) == [MISSED]
+
+
+async def test_notifier_tick_isolates_user_errors(db, monkeypatch):
+    """Сбой обработки одного пользователя не роняет рассылку для следующего в том же тике."""
+    import asyncio
+    from sqlalchemy import update
+    from database.models import User
+    from workers import notifier as notify_worker
+
+    second_user = USER_ID + 1
+    await orm_add_user(db, {"user_id": second_user, "name": "Второй", "weight": 80.0})
+    await db.execute(update(User).values(actual_program_id=None))
+    await db.commit()
+
+    # Подменяем выборку и _handle_user: первый падает, второй успешен.
+    class Target:
+        def __init__(self, uid):
+            self.user_id = uid
+
+    handled = []
+
+    async def fake_users(_session):
+        return [Target(USER_ID), Target(second_user)]
+
+    async def fake_handle(_bot, _session, user):
+        if user.user_id == USER_ID:
+            raise RuntimeError("db error for user 1")
+        handled.append(user.user_id)
+
+    monkeypatch.setattr(notify_worker, "orm_users_to_notify", fake_users)
+    monkeypatch.setattr(notify_worker, "_handle_user", fake_handle)
+
+    bot = FakeSender()
+    task = asyncio.create_task(notify_worker.notifier(bot, session_maker))
+    await asyncio.sleep(0.15)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert handled == [second_user]

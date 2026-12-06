@@ -48,6 +48,14 @@ class ProgramIn(BaseModel):
     # id готовой программы из program_templates.py; None — собираем с нуля.
     template: str | None = Field(default=None, max_length=32)
 
+    @field_validator("name")
+    @classmethod
+    def non_empty_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("название не может быть пустым")
+        return stripped
+
 
 class ProgramPatchIn(BaseModel):
     """Всё опционально: с фронта прилетает только то, что реально поменяли."""
@@ -57,6 +65,16 @@ class ProgramPatchIn(BaseModel):
     circular_rounds: int | None = Field(default=None, ge=1, le=20)
     circular_rest_between_rounds: int | None = Field(default=None, ge=0, le=3600)
     circular_rest_between_exercise: int | None = Field(default=None, ge=0, le=3600)
+
+    @field_validator("name")
+    @classmethod
+    def non_empty_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("название не может быть пустым")
+        return stripped
 
 
 class DayExerciseIn(BaseModel):
@@ -96,6 +114,14 @@ class UserExerciseIn(BaseModel):
     # Не прислали — 'other', то есть шаг штанги: не знаем — не выдумываем.
     equipment: str = Field(default=OTHER, max_length=16)
 
+    @field_validator("name")
+    @classmethod
+    def non_empty_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("название не может быть пустым")
+        return stripped
+
     @field_validator("equipment")
     @classmethod
     def known_equipment(cls, value: str) -> str:
@@ -107,6 +133,14 @@ class UserExerciseIn(BaseModel):
 class ProfileIn(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_USER_NAME)
     weight: float = Field(gt=0, le=500)
+
+    @field_validator("name")
+    @classmethod
+    def non_empty_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("имя не может быть пустым")
+        return stripped
 
 
 class NotificationsIn(BaseModel):

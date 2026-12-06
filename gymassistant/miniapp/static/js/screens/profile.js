@@ -17,7 +17,7 @@ import {
 
 const ACTIVITY_PATH = 'api/stats/activity?weeks=18';
 
-export async function profileScreen() {
+export async function profileScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
   const known = cached('api/profile');
   // Снимок ДО запроса: api.activity() перезапишет кэш, и сравнивать было бы не с чем.
@@ -30,6 +30,7 @@ export async function profileScreen() {
     api.profile(),
     api.activity().catch(() => null),
   ]);
+  if (stale?.()) return;
 
   if (!known || !same([known, knownActivity], [data, activity])) {
     paintProfile(data, activity);
@@ -260,8 +261,9 @@ function volumeSuffix(kg) {
   return kg > 0 ? ` · ${volume(kg)}` : '';
 }
 
-export async function historyScreen() {
+export async function historyScreen(_params, stale) {
   const { sessions } = await api.history();
+  if (stale?.()) return;
 
   render(`
     <h1>История</h1>
@@ -285,8 +287,9 @@ export async function historyScreen() {
   onAction('[data-session]', (node) => go(`/history/${node.dataset.session}`));
 }
 
-export async function sessionScreen({ id }) {
+export async function sessionScreen({ id }, stale) {
   const data = await api.historyDetail(id);
+  if (stale?.()) return;
 
   render(`
     <h1>${escape(formatDate(data.session.date))}</h1>
@@ -306,8 +309,9 @@ export async function sessionScreen({ id }) {
   `);
 }
 
-export async function recordsScreen() {
+export async function recordsScreen(_params, stale) {
   const { records } = await api.stats();
+  if (stale?.()) return;
 
   render(`
     <h1>Рекорды</h1>
@@ -333,8 +337,9 @@ export async function recordsScreen() {
   onAction('[data-exercise]', (node) => go(`/progress/${node.dataset.exercise}`));
 }
 
-export async function progressScreen({ id }) {
+export async function progressScreen({ id }, stale) {
   const data = await api.exerciseProgress(Number(id));
+  if (stale?.()) return;
   const points = data.points;
   const dates = points.map((p) => p.date);
 

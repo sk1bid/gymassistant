@@ -93,8 +93,8 @@ def missing_schema(sync_conn) -> list[str]:
 async def create_db() -> None:
 
     from database.models import Base
-    from database.orm_query import orm_add_banner_description, orm_create_categories
-    from database.text_for_db import description_for_info_pages, categories
+    from database.orm_query import orm_create_categories
+    from database.text_for_db import categories
 
 
     async with engine.begin() as conn:
@@ -117,11 +117,10 @@ async def create_db() -> None:
 
     async with session_maker() as session:
         await orm_create_categories(session, categories)
-        await orm_add_banner_description(session, description_for_info_pages)
 
 
 async def drop_db(
-    tables_to_exclude: Iterable[str] = ("admin_exercises", "banner", "exercise_category"),
+    tables_to_exclude: Iterable[str] = ("admin_exercises", "exercise_category"),
 ) -> None:
 
 

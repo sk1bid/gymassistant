@@ -26,8 +26,8 @@ async def day_exercises(session: Session, day_id: int) -> dict:
     return {"ok": True, "exercises": [exercise_json(e) for e in exercises]}
 
 
-async def _append_to_day(session: Session, user_id: int, day_id: int, item: DayExerciseIn) -> None:
-    """Одно упражнение каталога в конец дня. Владение днём проверяет вызывающий."""
+async def _resolve_item(session: Session, user_id: int, item: DayExerciseIn) -> tuple[dict, str]:
+    """Проверяет и готовит упражнение каталога к вставке в день."""
     if bool(item.admin_exercise_id) == bool(item.user_exercise_id):
         raise HTTPException(400, "нужно ровно одно: admin_exercise_id или user_exercise_id")
 
@@ -40,18 +40,20 @@ async def _append_to_day(session: Session, user_id: int, day_id: int, item: DayE
         catalog = await own_user_exercise(session, user_id, item.user_exercise_id)
         kind, link = "user", {"user_exercise_id": catalog.id}
 
-    await orm_add_exercise(
-        session,
-        {
-            "name": catalog.name,
-            "description": catalog.description,
-            "circle_training": item.circle_training,
-            "equipment": catalog.equipment,
-            **link,
-        },
-        day_id,
-        kind,
-    )
+    payload = {
+        "name": catalog.name,
+        "description": catalog.description,
+        "circle_training": item.circle_training,
+        "equipment": catalog.equipment,
+        **link,
+    }
+    return payload, kind
+
+
+async def _append_to_day(session: Session, user_id: int, day_id: int, item: DayExerciseIn) -> None:
+    """Одно упражнение каталога в конец дня. Владение днём проверяет вызывающий."""
+    payload, kind = await _resolve_item(session, user_id, item)
+    await orm_add_exercise(session, payload, day_id, kind)
 
 
 @router.post("/days/{day_id}/exercises")
@@ -76,8 +78,9 @@ async def add_exercises(day_id: int, body: DayExercisesIn, user: CurrentUser, se
     """
     await own_day(session, user.user_id, day_id)
 
-    for item in body.items:
-        await _append_to_day(session, user.user_id, day_id, item)
+    resolved = [await _resolve_item(session, user.user_id, item) for item in body.items]
+    for payload, kind in resolved:
+        await orm_add_exercise(session, payload, day_id, kind)
 
     return await day_exercises(session, day_id)
 

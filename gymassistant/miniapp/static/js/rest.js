@@ -63,10 +63,10 @@ export function sync(rest) {
     left -= 1;
 
     if (left <= 0) {
-      // Локальный ноль. Уведомление о конце отдыха всё равно пришлёт бот — здесь
-      // мы только убираем плашку и даём вибрацию тем, у кого приложение открыто.
+      // Локальный ноль. Уведомление о конце отдыха пришлёт бот — поэтому
+      // /api/rest/stop не зовём, а лишь убираем плашку локально и даём вибрацию.
       haptic('success');
-      stop({ silent: true });
+      finishLocally();
       return;
     }
 
@@ -79,6 +79,13 @@ export function sync(rest) {
 function stopTicking() {
   if (ticker) clearInterval(ticker);
   ticker = null;
+}
+
+function finishLocally() {
+  stopTicking();
+  left = 0;
+  bar.classList.add('hidden');
+  emit();
 }
 
 /** Прекращает отдых: гасит и серверный таймер, а значит, и пинги в чате. */
@@ -112,14 +119,19 @@ function draw() {
   }
 
   bar.classList.remove('hidden');
-  bar.innerHTML = `
-    <div class="grow">
-      <div class="time">Отдых ${clock(left)}</div>
-      ${nextUp ? `<div class="next">Дальше: ${escape(nextUp)}</div>` : ''}
-    </div>
-    <button id="rest-skip">Закончить</button>
-  `;
-  bar.querySelector('#rest-skip').onclick = () => stop();
+  if (!bar.querySelector('#rest-skip') || bar.dataset.nextUp !== nextUp) {
+    bar.dataset.nextUp = nextUp;
+    bar.innerHTML = `
+      <div class="grow">
+        <div class="time">Отдых ${clock(left)}</div>
+        ${nextUp ? `<div class="next">Дальше: ${escape(nextUp)}</div>` : ''}
+      </div>
+      <button id="rest-skip">Закончить</button>
+    `;
+    bar.querySelector('#rest-skip').onclick = () => stop();
+  } else {
+    bar.querySelector('.time').textContent = `Отдых ${clock(left)}`;
+  }
 }
 
 // Вебвью замораживает таймеры в фоне: вернулись — спрашиваем сервер, а не гадаем.

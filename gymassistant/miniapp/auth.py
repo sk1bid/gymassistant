@@ -55,8 +55,11 @@ def verify_init_data(init_data: str) -> dict:
     if time.time() - auth_date > MAX_AUTH_AGE:
         raise HTTPException(401, "initData просрочен")
 
-    user = json.loads(pairs.get("user", "{}"))
-    if not user.get("id"):
+    try:
+        user = json.loads(pairs.get("user", "{}"))
+    except (json.JSONDecodeError, TypeError):
+        raise HTTPException(401, "битый user в initData")
+    if not isinstance(user, dict) or not user.get("id"):
         raise HTTPException(401, "в initData нет пользователя")
 
     return user

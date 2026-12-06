@@ -34,6 +34,13 @@ spec:
           httpGet: { path: /healthz, port: 8099 }
           initialDelaySeconds: 15
           periodSeconds: 30
+        resources:
+          requests:
+            memory: "96Mi"
+            cpu: "25m"
+          limits:
+            memory: "256Mi"
+            cpu: "250m"
       imagePullSecrets:
         - name: ghcr-auth
 ---

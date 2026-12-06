@@ -12,12 +12,13 @@ import { go } from './../router.js';
 import { confirm, haptic } from './../tg.js';
 import { clock, escape, on, onAction, plural, render, same, sheet } from './../ui.js';
 
-export async function programsScreen() {
+export async function programsScreen(_params, stale) {
   // Мгновенная отрисовка из последнего ответа, свежий — следом. См. home.js.
   const known = cached('api/programs');
   if (known) paintPrograms(known.programs);
 
   const data = await api.programs.list();
+  if (stale?.()) return;
   if (!known || !same(known, data)) paintPrograms(data.programs);
 }
 
@@ -136,8 +137,9 @@ function nameProgram(templateId, template) {
 }
 
 /** Одна программа: дни, активация, настройки, удаление. */
-export async function programScreen({ id }) {
+export async function programScreen({ id }, stale) {
   const data = await api.programs.days(Number(id));
+  if (stale?.()) return;
   const program = data.program;
 
   const filled = data.days.filter((day) => day.exercises.length).length;

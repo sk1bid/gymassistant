@@ -124,3 +124,15 @@ def test_rounding_helpers():
     assert round_to_step(54.0, 5) == 55.0
     assert progress_step(35, 5) == 5        # блок: минимум один блок
     assert progress_step(150, 2.5) == 5.0   # 2.5% = 3.75 → два шага штанги
+
+
+def test_single_failure_without_before_previous_only_holds():
+    """Первый провал при отсутствии позапрошлой тренировки не должен сбрасывать вес."""
+    hint = suggest(3, 10, 2.5, sets(100, 6, 6, 6))
+    assert (hint.action, hint.weight) == (HOLD, 100.0)
+
+
+def test_weight_increase_is_not_repeated_after_one_clean_session():
+    """После повышения веса новый рабочий вес нужно подтвердить двумя чистыми тренировками."""
+    hint = suggest(3, 10, 2.5, sets(62.5, 10, 10, 10), sets(60.0, 10, 10, 10))
+    assert (hint.action, hint.weight) == (HOLD, 62.5)

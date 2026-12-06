@@ -246,3 +246,30 @@ async def test_two_devices_do_not_overwrite_each_other():
         values = sorted((await session.scalars(select(HealthMetric.value))).all())
 
     assert values == [3270.0, 5200.0]
+
+
+@pytest.mark.anyio
+async def test_upsert_refreshes_updated_timestamp():
+    """Повторный upsert должен обновлять `updated`, иначе свежесть данных в Grafana врёт."""
+    from sqlalchemy import select, update
+    from database.models import HealthMetric
+    from database.orm_health import orm_upsert_health_metrics
+
+    session_maker = await prepare_db()
+    moment = "2026-06-19T00:00:00.000Z"
+    old_ts = datetime(2020, 1, 1, 0, 0, 0)
+
+    async with session_maker() as session:
+        await orm_upsert_health_metrics(session, 851690283, rows_from(
+            "step_count", [{"date": moment, "qty": 5000, "units": "count", "source": "iPhone"}]))
+        await session.execute(update(HealthMetric).values(updated=old_ts))
+        await session.commit()
+
+    async with session_maker() as session:
+        await orm_upsert_health_metrics(session, 851690283, rows_from(
+            "step_count", [{"date": moment, "qty": 5100, "units": "count", "source": "iPhone"}]))
+
+    async with session_maker() as session:
+        refreshed = (await session.scalars(select(HealthMetric.updated))).one()
+
+    assert refreshed > old_ts

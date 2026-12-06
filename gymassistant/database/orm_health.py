@@ -4,6 +4,7 @@
 """
 import logging
 
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,7 @@ async def orm_upsert_health_metrics(session: AsyncSession, user_id: int, rows) -
             set_={
                 "value": stmt.excluded.value,
                 "units": stmt.excluded.units,
+                "updated": func.now(),
             },
         )
         await session.execute(stmt)

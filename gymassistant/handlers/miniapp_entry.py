@@ -2,14 +2,13 @@
 Вход в Mini App из чата.
 
 Бот остаётся точкой входа: кнопка меню рядом со скрепкой открывает веб-интерфейс,
-а /app присылает ту же кнопку сообщением. Само меню бота (расписание, программы,
-профиль) никуда не делось — просто им больше незачем пользоваться.
+а /start и /app присылают ту же кнопку сообщением.
 """
 import logging
 import os
 
-from aiogram import Bot, Router, types
-from aiogram.filters import Command
+from aiogram import Bot, F, Router, types
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -17,14 +16,13 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from filters.chat_types import ChatTypeFilter
-
 MINIAPP_URL = os.getenv("MINIAPP_URL", "")
 
 router = Router()
-router.message.filter(ChatTypeFilter(["private"]))
+router.message.filter(F.chat.type == "private")
 
 
+@router.message(CommandStart())
 @router.message(Command("app"))
 async def open_app(message: types.Message):
     if not MINIAPP_URL:

@@ -147,16 +147,22 @@ async def notifier(bot: Bot, session_maker) -> None:
             async with session_maker() as session:
                 await _sweep(bot, session)
 
-                for user in await orm_users_to_notify(session):
+            async with session_maker() as session:
+                users = await orm_users_to_notify(session)
+
+            for user in users:
+                async with session_maker() as user_session:
                     try:
-                        await _handle_user(bot, session, user)
+                        await _handle_user(bot, user_session, user)
                     except TelegramForbiddenError:
                         # Бот заблокирован. Писать больше некуда, а пытаться каждую
                         # минуту — это лог из одинаковых ошибок и очередь запросов,
                         # из которой ничего не выйдет. Включит обратно сам человек.
                         logging.info("напоминания выключены: бот заблокирован user_id=%s", user.user_id)
-                        await orm_disable_notifications(session, user.user_id)
+                        await user_session.rollback()
+                        await orm_disable_notifications(user_session, user.user_id)
                     except Exception:
+                        await user_session.rollback()
                         logging.exception("напоминания user_id=%s: сбой", user.user_id)
         except Exception:
             logging.exception("воркер напоминаний: сбой итерации")
@@ -325,6 +331,7 @@ async def _sweep(bot: Bot, session) -> None:
             await _delete_quietly(bot, row.chat_id, row.message_id)
             await orm_clear_notification(session, row.id)
         except Exception:
+            await session.rollback()
             logging.exception("уборка напоминания id=%s: сбой", row.id)
 
     await orm_prune_notifications(session)

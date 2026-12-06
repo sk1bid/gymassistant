@@ -4,7 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import (
     User,
-    Banner,
     TrainingProgram,
     TrainingDay,
     Exercise,
@@ -21,67 +20,7 @@ async def _one(session: AsyncSession, stmt):
 
 async def _all(session: AsyncSession, stmt):
     res = await session.execute(stmt)
-    return res.scalars().all() 
-
-"""
-Работа с изображениями
-"""
-
-
-async def orm_add_banner_description(session: AsyncSession, data: dict):
-    """
-    Добавляет в бд названия словарей
-    :param session:
-    :param data: Словарь (название уровня| его описание)
-    :return:
-    """
-    for name, description in data.items():
-        query = select(Banner).where(Banner.name == name)
-        result = await session.execute(query)
-        banner = result.scalars().first()
-        if banner:
-            banner.description = description
-        else:
-            session.add(Banner(name=name, description=description))
-    await session.commit()
-
-
-async def orm_change_banner_image(session: AsyncSession, name: str, image: str) -> int:
-    """
-    Изменяет изображение для определенной страницы. Возвращает число строк.
-
-    Ноль означает, что баннера с таким именем в базе нет, — и это НЕ мелочь:
-    именно так пряталась опечатка в имени файла (`errror.png` при строке `error`).
-    UPDATE молча менял ноль строк, `file_id` не сохранялся, и картинка
-    перезаливалась админу при каждом старте бота. Зовущий обязан посмотреть
-    на результат.
-    """
-    query = update(Banner).where(Banner.name == name).values(image=image)
-    result = await session.execute(query)
-    await session.commit()
-    return result.rowcount
-
-
-async def orm_get_banner(session: AsyncSession, page: str):
-    """
-    Получаем баннер(изображение + описание)
-    :param session:
-    :param page:
-    :return:
-    """
-    stmt = select(Banner).where(Banner.name == page).limit(1)
-    return await _one(session, stmt)
-
-
-async def orm_get_info_pages(session: AsyncSession):
-    """
-    Получаем имена баннеров(уровень) для добавления картинок через админ панель
-    :param session:
-    :return:
-    """
-    query = select(Banner)
-    result = await session.execute(query)
-    return result.scalars().all()
+    return res.scalars().all()
 
 
 """
@@ -89,12 +28,12 @@ async def orm_get_info_pages(session: AsyncSession):
 """
 
 
-async def orm_add_program(session: AsyncSession, data: dict):
+async def orm_add_program(session: AsyncSession, data: dict) -> TrainingProgram:
     """
     Добавляем программу тренировок
     :param session:
     :param data: название программы и id пользователя(tg_id)
-    :return:
+    :return: созданная программа
     """
     obj = TrainingProgram(
         name=data['name'],
@@ -102,6 +41,8 @@ async def orm_add_program(session: AsyncSession, data: dict):
     )
     session.add(obj)
     await session.commit()
+    await session.refresh(obj)
+    return obj
 
 
 async def orm_update_program(session: AsyncSession, program_id: int, data: dict):
@@ -128,7 +69,7 @@ async def orm_get_programs(session: AsyncSession, user_id: int):
     :param user_id: Telegram ID
     :return:
     """
-    query = select(TrainingProgram).filter(TrainingProgram.user_id == user_id)
+    query = select(TrainingProgram).filter(TrainingProgram.user_id == user_id).order_by(TrainingProgram.id)
     result = await session.execute(query)
     return result.scalars().all()
 
@@ -365,6 +306,9 @@ async def orm_update_exercise(session: AsyncSession, exercise_id: int, data: dic
         else:
             raise ValueError("Неверный тип упражнения. Должно быть 'admin' или 'user'.")
 
+    if not update_data:
+        return
+
     query = (
         update(Exercise)
         .where(Exercise.id == exercise_id)
@@ -426,9 +370,8 @@ async def move_exercise_up(session: AsyncSession, exercise_id: int):
     session.add_all([exercise, previous_exercise])
     try:
         await session.commit()
-    except IntegrityError as e:
+    except IntegrityError:
         await session.rollback()
-        print("Ошибка при перемещении вверх:", e)
         return "Ошибка при перемещении вверх."
 
     return "Упражнение перемещено вверх."
@@ -465,94 +408,11 @@ async def move_exercise_down(session: AsyncSession, exercise_id: int):
     session.add_all([exercise, next_exercise])
     try:
         await session.commit()
-    except IntegrityError as e:
+    except IntegrityError:
         await session.rollback()
-        print("Ошибка при перемещении вниз:", e)
         return "Ошибка при перемещении вниз."
 
     return "Упражнение перемещено вниз."
-
-
-"""
-Шаблонные подходы
-"""
-
-
-async def orm_add_exercise_set(session: AsyncSession, exercise_id: int, reps: int):
-    """
-    Добавляем шаблонный подход к упражнению
-    :param session:
-    :param exercise_id:
-    :param reps: кол-во повторений
-    :return:
-    """
-    from database.models import ExerciseSet
-    obj = ExerciseSet(
-        exercise_id=exercise_id,
-        reps=reps,
-    )
-    session.add(obj)
-    await session.commit()
-
-
-async def orm_get_exercise_set(session: AsyncSession, exercise_set_id: int):
-    """
-    Получаем шаблонный подход по его id
-    :param session:
-    :param exercise_set_id:
-    :return:
-    """
-    from database.models import ExerciseSet
-    query = select(ExerciseSet).where(ExerciseSet.id == exercise_set_id)
-    result = await session.execute(query)
-    return result.scalar()
-
-
-async def orm_get_exercise_sets(session: AsyncSession, exercise_id: int):
-    """
-    Получаем все шаблонные подходы для упражнения пользователя
-    :param session:
-    :param exercise_id:
-    :return:
-    """
-    from database.models import ExerciseSet
-    query = (
-        select(ExerciseSet)
-        .where(ExerciseSet.exercise_id == exercise_id)
-        .order_by(ExerciseSet.id)
-    )
-    result = await session.execute(query)
-    return result.scalars().all()
-
-
-async def orm_delete_exercise_set(session: AsyncSession, exercise_set_id: int):
-    """
-    Удаляем из базы шаблонный подход
-    :param session:
-    :param exercise_set_id:
-    :return:
-    """
-    from database.models import ExerciseSet
-    stmt = select(ExerciseSet).where(ExerciseSet.id == exercise_set_id).limit(1)
-    return await _one(session, stmt)
-
-
-async def orm_update_exercise_set(session: AsyncSession, exercise_set_id: int, reps: int):
-    """
-    Обновляем информацию о шаблонном подходе
-    :param session:
-    :param exercise_set_id:
-    :param reps: кол-во поторений
-    :return:
-    """
-    from database.models import ExerciseSet
-    query = (
-        update(ExerciseSet)
-        .where(ExerciseSet.id == exercise_set_id)
-        .values(reps=reps)
-    )
-    await session.execute(query)
-    await session.commit()
 
 
 """

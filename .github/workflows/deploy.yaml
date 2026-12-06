@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - dev
 
 jobs:
   test:
@@ -92,7 +91,7 @@ jobs:
           cache-to: type=registry,ref=${{ env.REPO }}:miniapp-buildcache,mode=max
 
       - name: Deploy over SSH
-        uses: appleboy/ssh-action@master
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}

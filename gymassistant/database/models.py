@@ -78,17 +78,6 @@ class UserExercises(Base):
     )
 
 
-class Banner(Base):
-    """
-    Класс для изображений в боте
-    """
-    __tablename__ = 'banner'
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(30), unique=True)
-    image: Mapped[str] = mapped_column(String(150), nullable=True)
-    description: Mapped[str] = mapped_column(Text, nullable=True)
-
-
 class User(Base):
     """
     Класс для пользователя
@@ -100,7 +89,11 @@ class User(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     name: Mapped[str] = mapped_column(String(20), nullable=False)
     weight: Mapped[float] = mapped_column(Float(), nullable=False)
-    actual_program_id: Mapped[int] = mapped_column(Integer(), nullable=True)
+    actual_program_id: Mapped[int | None] = mapped_column(
+        Integer(),
+        ForeignKey('training_program.id', ondelete='SET NULL', use_alter=True, name='fk_user_actual_program_id'),
+        nullable=True,
+    )
 
     # IANA-имя пояса, как его сообщил телефон (заголовок X-Timezone на каждом
     # запросе Mini App). Хранится ради ВОРКЕРА напоминаний: он просыпается сам,
@@ -136,7 +129,7 @@ class TrainingProgram(Base):
     circular_rest_between_exercise: Mapped[int] = mapped_column(Integer(), nullable=False,
                                                                 default=60)  # 1 минут стандарт
 
-    user: Mapped['User'] = relationship(backref='training_program', lazy='select')
+    user: Mapped['User'] = relationship(backref='training_program', foreign_keys=[user_id], lazy='select')
     training_days: Mapped[List['TrainingDay']] = relationship(
         'TrainingDay',
         back_populates='training_program',
@@ -215,12 +208,6 @@ class Exercise(Base):
     user_exercise_id: Mapped[int] = mapped_column(ForeignKey('user_exercises.id', ondelete='CASCADE'), nullable=True)
 
     training_day: Mapped['TrainingDay'] = relationship("TrainingDay", back_populates="exercises", lazy='select')
-    exercise_sets: Mapped[List['ExerciseSet']] = relationship(
-        "ExerciseSet",
-        back_populates="exercise",
-        cascade='all, delete-orphan',
-        lazy='select'
-    )
     sets: Mapped[List['Set']] = relationship("Set", back_populates="exercise", lazy='select')
 
     admin_exercise: Mapped['AdminExercises'] = relationship(
@@ -238,24 +225,12 @@ class Exercise(Base):
     )
 
 
-class ExerciseSet(Base):
-    """
-    Класс, содержащий целевое кол-во повторений, заданное пользователем
-    """
-    __tablename__ = 'exercise_set'
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    reps: Mapped[int] = mapped_column(Integer, CheckConstraint('reps > 0'), nullable=False, default=10)
-    exercise_id: Mapped[int] = mapped_column(ForeignKey('exercise.id', ondelete='CASCADE'), nullable=False)
-
-    exercise: Mapped['Exercise'] = relationship('Exercise', back_populates='exercise_sets', lazy='select')
-
-
 class TrainingSession(Base):
     """
     Класс тренировки пользователя
     """
     __tablename__ = 'training_session'
+    __table_args__ = (Index('idx_training_session_user_date', 'user_id', 'date'),)
 
     # Используем UUID в качестве первичного ключа
     id: Mapped[uuid.UUID] = mapped_column(
@@ -466,7 +441,10 @@ class Set(Base):
     Класс выполненных пользователем подходов
     """
     __tablename__ = 'set'
-    __table_args__ = (Index('idx_set_exercise_id', 'exercise_id'),)
+    __table_args__ = (
+        Index('idx_set_exercise_id', 'exercise_id'),
+        Index('idx_set_training_session_id', 'training_session_id'),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     exercise_id: Mapped[int] = mapped_column(

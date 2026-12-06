@@ -1,14 +1,13 @@
 """Программы тренировок: список, создание, активация, настройки, удаление."""
 from fastapi import APIRouter, HTTPException
 
-from database.orm_extra import orm_update_program_settings
+from database.orm_extra import orm_get_exercises_of_days, orm_update_program_settings
 from database.orm_query import (
     orm_add_exercise,
     orm_add_program,
     orm_add_training_day,
     orm_delete_program,
     orm_get_admin_exercises,
-    orm_get_exercises,
     orm_get_program,
     orm_get_programs,
     orm_get_training_days,
@@ -30,16 +29,18 @@ router = APIRouter(prefix="/api/programs", tags=["programs"])
 @router.get("")
 async def list_programs(user: CurrentUser, session: Session):
     programs = await orm_get_programs(session, user.user_id)
+    days_by_program: dict[int, list] = {}
+    all_day_ids: list[int] = []
+    for program in programs:
+        days = await orm_get_training_days(session, program.id)
+        days_by_program[program.id] = days
+        all_day_ids.extend(d.id for d in days)
+
+    by_day = await orm_get_exercises_of_days(session, all_day_ids)
 
     out = []
     for program in programs:
-        days = await orm_get_training_days(session, program.id)
-        # await нельзя вносить внутрь comprehension: с ним генератор становится
-        # async-генератором, а sum() его не итерирует. Поэтому обычным циклом.
-        filled = 0
-        for d in days:
-            if await orm_get_exercises(session, d.id):
-                filled += 1
+        filled = sum(1 for d in days_by_program[program.id] if by_day.get(d.id))
         out.append({**program_json(program, user.actual_program_id), "filled_days": filled})
 
     return {"ok": True, "programs": out}
@@ -68,16 +69,18 @@ async def create_program(body: ProgramIn, user: CurrentUser, session: Session):
     никак — на середине оборвавшаяся пачка оставила бы «Верх / низ, 4 дня» с двумя
     заполненными днями и без объяснений.
     """
-    await orm_add_program(session, {"name": body.name.strip(), "user_id": user.user_id})
-    program = (await orm_get_programs(session, user.user_id))[-1]
-
-    for day_name in WEEK_DAYS_RU:
-        await orm_add_training_day(session, day_of_week=day_name, program_id=program.id)
-
+    template = None
     if body.template:
         template = BY_ID.get(body.template)
         if not template:
             raise HTTPException(404, "шаблон не найден")
+
+    program = await orm_add_program(session, {"name": body.name.strip(), "user_id": user.user_id})
+
+    for day_name in WEEK_DAYS_RU:
+        await orm_add_training_day(session, day_of_week=day_name, program_id=program.id)
+
+    if template:
         await _fill_from_template(session, program.id, template)
 
     await orm_turn_on_off_program(session, user_id=user.user_id, program_id=program.id)
@@ -148,7 +151,8 @@ async def activate_program(program_id: int, user: CurrentUser, session: Session)
 @router.post("/{program_id}/deactivate")
 async def deactivate_program(program_id: int, user: CurrentUser, session: Session):
     await own_program(session, user.user_id, program_id)
-    await orm_turn_on_off_program(session, user_id=user.user_id, program_id=None)
+    if user.actual_program_id == program_id:
+        await orm_turn_on_off_program(session, user_id=user.user_id, program_id=None)
     return {"ok": True}
 
 

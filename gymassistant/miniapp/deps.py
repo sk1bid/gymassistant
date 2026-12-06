@@ -3,6 +3,7 @@ from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Header
+from sqlalchemy.exc import IntegrityError
 
 from database.models import User
 from database.orm_notify import orm_remember_timezone
@@ -32,11 +33,14 @@ async def get_current_user(
     user = await orm_get_user_by_id(session, tg["id"])
 
     if user is None:
-        await orm_add_user(session, {
-            "user_id": tg["id"],
-            "name": (tg.get("first_name") or "Атлет")[:MAX_USER_NAME],
-            "weight": 75.0,
-        })
+        try:
+            await orm_add_user(session, {
+                "user_id": tg["id"],
+                "name": (tg.get("first_name") or "Атлет")[:MAX_USER_NAME],
+                "weight": 75.0,
+            })
+        except IntegrityError:
+            await session.rollback()
         user = await orm_get_user_by_id(session, tg["id"])
 
     # Пишем только при расхождении: иначе UPDATE на каждое открытие экрана.

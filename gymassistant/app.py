@@ -13,17 +13,11 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 from dotenv import find_dotenv, load_dotenv
 
 
-from database.orm_query import orm_get_banner
 from middlewares.db import DataBaseSession
-from database.engine import create_db, drop_db, session_maker
-from handlers.user_private import user_private_router
-from handlers.admin_private import admin_router
-from handlers.user_group import user_group_router
+from database.engine import create_db, session_maker
 from handlers.miniapp_entry import router as miniapp_router, setup_menu_button
 from workers.notifier import notifier, router as notify_router
 from workers.rest_notifier import rest_notifier, router as rest_router
-from utils.load_banners import load_banners_from_folder
-from utils import globals
 
 load_dotenv(find_dotenv())
 
@@ -45,30 +39,21 @@ MINIAPP_URL = os.getenv("MINIAPP_URL", "")
 # процесса, и бот, падающий на старте (например, на отставшей схеме БД), успевает
 # засчитаться доступной репликой, погасить прошлый под и получить «successfully
 # rolled out» — а бота нет. Флаг поднимается последним шагом старта, когда база
-# проверена, баннеры загружены и воркер отдыха запущен.
+# проверена и воркеры запущены.
 _ready = False
 
 dp = Dispatcher()
-# Роутеры Mini App идут первыми: /app и кнопка «Закончить отдых» не должны утонуть
-# в общих обработчиках старого меню. Кнопку отдыха новый роутер берёт только вне FSM,
-# так что тренировка, запущенная из самого бота, по-прежнему ведётся его же кодом.
-dp.include_routers(miniapp_router, rest_router, notify_router, user_private_router, user_group_router, admin_router)
+dp.include_routers(miniapp_router, rest_router, notify_router)
+
+
+async def _healthz(_request: web.Request) -> web.Response:
+    return web.Response(status=200 if _ready else 503, text="ok" if _ready else "starting")
 
 
 async def on_startup(bot: Bot):
     logging.info("Бот запускается (webhook)...")
 
-    run_param = False
-    if run_param:
-        await drop_db()
     await create_db()
-    # Сначала заливка, потом чтение: иначе в тот самый запуск, когда картинка
-    # наконец попадёт в базу, error_pic останется пустым до перезапуска.
-    async with session_maker() as session:
-        await load_banners_from_folder(bot, session)
-
-    async with session_maker() as session:
-        globals.error_pic = await orm_get_banner(session, "error")
     await bot.set_webhook(
         url=WEBHOOK_URL,
         secret_token=WEBHOOK_SECRET,
@@ -81,9 +66,8 @@ async def on_startup(bot: Bot):
     with contextlib.suppress(Exception):
         await setup_menu_button(bot)
 
-    for user in bot.my_admins_list:
-        with contextlib.suppress(Exception):
-            await bot.send_message(user, f"/start")
+    global _ready
+    _ready = True
 
 
 async def on_shutdown(bot: Bot):
@@ -100,11 +84,8 @@ async def start_health_server() -> None:
     503 до конца старта — это и есть смысл затеи: пока бот не поднялся, реплика
     не должна считаться доступной.
     """
-    async def healthz(_request: web.Request) -> web.Response:
-        return web.Response(status=200 if _ready else 503, text="ok" if _ready else "starting")
-
     app = web.Application()
-    app.router.add_get("/healthz", healthz)
+    app.router.add_get("/healthz", _healthz)
 
     # access_log=None — иначе kubelet раз в 10 секунд пишет в лог строку об успешной
     # пробе, и за сутки это ~8600 строк, в которых тонет всё остальное.
@@ -115,13 +96,11 @@ async def start_health_server() -> None:
 
 
 async def init_app(bot: Bot) -> web.Application:
-
-    dp.update.middleware(DataBaseSession(session_pool=session_maker))
-
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
 
     app = web.Application()
+    app.router.add_get("/healthz", _healthz)
 
     SimpleRequestHandler(
         dispatcher=dp,
@@ -178,12 +157,6 @@ async def main():
 async def on_startup_polling(bot: Bot):
     logging.info("Бот запускается (polling)...")
     await create_db()
-    # Порядок важен: заливка может ВПЕРВЫЕ добыть file_id для error.png, и читать
-    # баннер надо после неё, иначе картинка ошибки останется пустой до следующего
-    # запуска.
-    async with session_maker() as session:
-        await load_banners_from_folder(bot, session)
-        globals.error_pic = await orm_get_banner(session, "error")
 
     await start_rest_notifier(bot)
     await start_notifier(bot)

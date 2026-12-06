@@ -35,13 +35,14 @@ const ICON = {
   play:     '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
 };
 
-export async function homeScreen() {
+export async function homeScreen(_params, stale) {
   // Если экран уже открывали в этот заход, рисуем его немедленно из последнего
   // ответа и только потом идём на сервер: переход перестаёт упираться в запрос.
   const known = cached('api/bootstrap');
   if (known) paint(known);
 
   const data = await api.bootstrap();
+  if (stale?.()) return;
   rest.sync(data.rest);
 
   // Перерисовываем, только если данные реально другие: лишний render() сбрасывает

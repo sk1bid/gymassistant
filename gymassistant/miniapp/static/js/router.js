@@ -149,10 +149,12 @@ async function handle() {
 
   setTransition(direction);
 
+  const stale = () => token !== current;
+
   try {
-    await found.screen(found.params);
+    await found.screen(found.params, stale);
   } catch (error) {
-    if (token !== current) return;
+    if (stale()) return;
     errorScreen(error.message, handle);
   } finally {
     clearTimeout(spinner);
