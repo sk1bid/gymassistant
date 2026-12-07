@@ -57,9 +57,30 @@ export async function workoutScreen(params, stale) {
 
 /* ---------------------------------------------------------------- helpers */
 
+/**
+ * Подписка на тик отдыха. Одна на экран: предыдущая снимается, а обработчик
+ * получает СВОЙ off — иначе старый обработчик, заметив отсоединённый узел,
+ * отписал бы через общую переменную новый, а сам остался висеть.
+ */
+function watchRest(handler) {
+  unsubscribe?.();
+  const off = rest.onTick((left, total) => handler(left, total, off));
+  unsubscribe = off;
+}
+
+/** Ключ текущего круга: при его смене выбор станции сбрасывается на первую несделанную. */
+let selectedRoundKey = null;
+
 function activeExercise() {
   if (state.circuit) {
     const stations = state.circuit.stations;
+    const roundKey = `${state.circuit.block_index}:${state.circuit.round_number}`;
+    if (roundKey !== selectedRoundKey) {
+      // Новый круг начинаем с того, что обещал экран отдыха («Дальше …»), а не
+      // с последней станции, выбранной в прошлом круге.
+      selectedRoundKey = roundKey;
+      selectedStationId = null;
+    }
     const picked = stations.find((s) => s.exercise.id === selectedStationId && !s.done);
     if (picked) return picked.exercise;
     const first = stations.find((s) => !s.done) || stations[0];
@@ -254,6 +275,11 @@ function drawEntry() {
 /* ---------------------------------------------------------------- круговая (Вариант B) */
 
 function drawCircuit() {
+  // Станцию и «+ вес» перерисовывают доску напрямую, минуя draw(): старая подписка
+  // на тик отдыха должна уйти, иначе она отписывает новую и плашка замирает.
+  unsubscribe?.();
+  unsubscribe = null;
+
   const { circuit } = state;
   const ex = activeExercise();
   const prev = previousSetFor(ex, circuit.round_number);
@@ -351,10 +377,9 @@ function drawCircuit() {
   // Живой отсчёт компактной плашки отдыха внутри круга.
   if (resting) {
     const clockEl = q('#circuit-rest-clock');
-    unsubscribe = rest.onTick((left) => {
+    watchRest((left, _total, off) => {
       if (!clockEl || !document.body.contains(clockEl)) {
-        unsubscribe?.();
-        unsubscribe = null;
+        off();
         return;
       }
       if (left <= 0) {
@@ -410,6 +435,8 @@ function drawCircuit() {
 
 /* ---------------------------------------------------------------- 3D-барабаны */
 
+let labelTimer = 0;
+
 function deltaSummaryHTML(ex, prev) {
   if (!prev) return ex.reps ? `план ${ex.reps} повт.` : '';
   const parts = [];
@@ -435,12 +462,19 @@ function submitLabel(ex) {
 }
 
 function bindWheels(ex, prev, weightValues, repValues, compact) {
+  clearTimeout(labelTimer);
   const itemHeight = compact ? 32 : 34;
   const deltaEl = q('#wheel-delta');
 
   const syncMeta = () => {
     if (deltaEl) deltaEl.innerHTML = deltaSummaryHTML(ex, prev);
-    mainButton(submitLabel(ex), submitSet);
+    // Подпись главной кнопки — вызов в Telegram, не дёргаем его на каждом кадре
+    // броска. Запись всё равно читает draft, так что задержка подписи безопасна.
+    clearTimeout(labelTimer);
+    labelTimer = setTimeout(() => {
+      const alive = q('#wheel-reps');
+      if (alive && alive.isConnected && draft.exerciseId === ex.id) mainButton(submitLabel(ex), submitSet);
+    }, 80);
   };
 
   const wCol = q('#wheel-weight');
@@ -500,7 +534,8 @@ function openManualInput(kind, ex, onApply) {
 }
 
 function openStepSheet(ex) {
-  const current = stepOf(ex);
+  // Подсвечиваем сохранённый ручной шаг; без него выбрано «По снаряду».
+  const current = Number(ex.weight_step) || 0;
   const form = sheet(`
     <h2>Шаг выбора веса</h2>
     <p class="hint">Сохранится для «${escape(ex.name)}» и обновит подсказку прогрессии.</p>
@@ -511,7 +546,7 @@ function openStepSheet(ex) {
         </button>
       `).join('')}
     </div>
-    <button type="button" class="btn secondary mt-3" data-pick-step="0">По снаряду (авто)</button>
+    <button type="button" class="btn ${current ? 'secondary' : ''} mt-3" data-pick-step="0">По снаряду (авто)</button>
   `);
 
   form.node.querySelectorAll('[data-pick-step]').forEach((btn) => {
@@ -521,7 +556,9 @@ function openStepSheet(ex) {
       state = await api.training.state();
       form.close();
       haptic('success');
-      toast(chosen ? `Шаг: ${chosen}${isStack(ex) ? '' : ' кг'}` : 'Шаг сброшен на снаряд', 'info');
+      // Выбранный вес не теряем: buildValues вставит его, даже если он не лежит
+      // на новой сетке. Тост не нужен — новый шаг виден на чипе.
+      keepDraft = true;
       draw();
     });
   });
@@ -618,6 +655,12 @@ function recordLine(ex, previous) {
 function planFold() {
   const left = state.plan.filter((s) => !s.done).length;
   let seenNow = false;
+  // В круговой порядок свободный: «сейчас» — выбранная станция текущего круга,
+  // а не первая несделанная по списку.
+  const circuit = state.circuit;
+  const isCurrent = (step) => (circuit
+    ? step.is_circuit && step.round_number === circuit.round_number && step.exercise_id === selectedStationId
+    : true);
 
   return `
     <details class="fold">
@@ -631,7 +674,7 @@ function planFold() {
              aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </summary>
     ${state.plan.map((step) => {
-      const isNow = !step.done && !seenNow;
+      const isNow = !step.done && !seenNow && isCurrent(step);
       if (isNow) seenNow = true;
       const status = step.done ? 'done' : (isNow ? 'now' : '');
       const mark = step.done ? '✓' : (step.is_circuit ? '↻' : '·');
@@ -709,10 +752,9 @@ function drawRest() {
   const labelNode = document.getElementById('rest-label');
   const screenNode = q('.rest-screen');
 
-  unsubscribe = rest.onTick((left, total) => {
+  watchRest((left, total, off) => {
     if (!document.body.contains(clockNode)) {
-      unsubscribe?.();
-      unsubscribe = null;
+      off();
       return;
     }
 

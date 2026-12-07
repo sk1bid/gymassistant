@@ -27,6 +27,9 @@ def exercise_json(exercise: Exercise) -> dict:
         # клиент решает по снаряду: у своего веса поле необязательно, но не
         # запрещено (подтягивания с поясом), и шаг там нужен такой же.
         "step": weight_step(exercise.equipment, exercise.weight_step),
+        # Ручной шаг зала как есть (0 — не задан, шаг берётся от снаряда). Нужен
+        # формам настройки: по одному `step` не отличить «авто» от закреплённого.
+        "weight_step": exercise.weight_step or 0,
     }
 
 

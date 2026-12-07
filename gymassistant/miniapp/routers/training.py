@@ -101,7 +101,16 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
     exercises = await orm_get_exercises(session, training.training_day_id)
     plan = build_plan(exercises, (program.circular_rounds if program else None) or DEFAULT_CIRCULAR_ROUNDS)
     done_before = await orm_get_sets_of_session(session, training.id)
-    closed = _step_for_exercise(plan, done_before, exercise.id) or current_step(plan, done_before)
+    closed = _step_for_exercise(plan, done_before, exercise.id)
+    if closed is None:
+        cur = current_step(plan, done_before)
+        # Станция текущего круга уже записана — второй подход в тот же круг означал бы
+        # отдых не от той станции и «досрочно закрытый» следующий круг.
+        if cur is not None and cur.is_circuit and any(
+            s.block_index == cur.block_index and s.exercise_id == exercise.id for s in plan
+        ):
+            raise HTTPException(400, "эта станция в текущем круге уже записана")
+        closed = cur
 
     await orm_add_set(session, {
         "exercise_id": exercise.id,

@@ -313,7 +313,10 @@ export function clock(seconds) {
 
 /** Вес: 60 вместо 60.0, но 62.5 остаётся 62.5. */
 export function weight(value) {
-  return Number(value).toFixed(1).replace(/\.0$/, '');
+  // До двух знаков: при шаге 1.25 «61.25» не должно превращаться в «61.3» —
+  // ни в подписи кнопки, ни в поле правки подхода (иначе сохранение без правок
+  // молча перепишет вес).
+  return Number(Number(value).toFixed(2)).toString();
 }
 
 export function volume(kg) {

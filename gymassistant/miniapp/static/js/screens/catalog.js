@@ -230,7 +230,12 @@ export async function exerciseScreen({ dayId, id }, stale) {
   const exercise = data.exercises.find((e) => e.id === Number(id));
 
   if (!exercise) return go(`/day/${dayId}`, { replace: true });
-  const currentStep = Number(exercise.step) || 0;
+  // Ручной шаг, а не эффективный `step`: иначе любое сохранение закрепляло бы шаг
+  // снаряда, и при смене штанги на блок шаг оставался бы 2.5 вместо плитки.
+  const currentStep = Number(exercise.weight_step) || 0;
+  const stepOptions = STEP_OPTIONS.includes(currentStep)
+    ? STEP_OPTIONS
+    : [...STEP_OPTIONS, currentStep].sort((a, b) => a - b);
 
   render(`
     <h1>${escape(exercise.name)}</h1>
@@ -268,7 +273,7 @@ export async function exerciseScreen({ dayId, id }, stale) {
     <div class="field">
       <label for="weight-step">Шаг выбора веса</label>
       <select id="weight-step">
-        ${STEP_OPTIONS.map((s) => `
+        ${stepOptions.map((s) => `
           <option value="${s}" ${s === currentStep ? 'selected' : ''}>${s === 0 ? 'По снаряду (авто)' : s}</option>
         `).join('')}
       </select>

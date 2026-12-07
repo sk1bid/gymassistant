@@ -2299,6 +2299,33 @@ async def test_circuit_state_exposes_all_stations_and_allows_free_order(client: 
     by_ex = {s["exercise"]["id"]: s for s in r.json()["circuit"]["stations"]}
     assert by_ex[second_id]["skipped"] is True
 
+    # Повторно записать уже сделанную станцию в тот же круг нельзя.
+    r = await client.post("/api/training/set", json={
+        "session_id": state["session_id"], "exercise_id": third_id, "weight": 30, "reps": 12,
+    })
+    assert r.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_exercise_patch_rejects_unknown_equipment_and_exposes_raw_step(client: httpx.AsyncClient):
+    """
+    Снаряд из PATCH проверяется так же, как у своего упражнения, а форма настроек
+    видит ручной шаг отдельно от эффективного: «авто» (0) не путается с закреплённым.
+    """
+    _, added = await _day_with(client, "Валидация снаряда", count=1, sets=1)
+    ex_id = added[0]["id"]
+
+    r = await client.patch(f"/api/exercises/{ex_id}", json={"equipment": "trampoline"})
+    assert r.status_code == 422
+
+    ex = (await client.patch(f"/api/exercises/{ex_id}", json={"equipment": "stack"})).json()["exercises"][0]
+    assert ex["weight_step"] == 0
+    assert ex["step"] == 5
+
+    ex = (await client.patch(f"/api/exercises/{ex_id}", json={"weight_step": 4.5})).json()["exercises"][0]
+    assert ex["weight_step"] == 4.5
+    assert ex["step"] == 4.5
+
 
 @pytest.mark.anyio
 async def test_exercise_patch_updates_equipment_and_stack_target_omits_kg(client: httpx.AsyncClient):

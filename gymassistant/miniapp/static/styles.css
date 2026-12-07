@@ -1496,6 +1496,8 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
   mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.35) 14%, #000 38%, #000 62%, rgba(0,0,0,.35) 86%, transparent 100%);
 }
 .wheel-col:active { cursor: grabbing; }
+.wheel-col:focus { outline: 0; }
+.wheel-col:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--shape-md); }
 .wheel-col::-webkit-scrollbar { display: none; }
 
 .wheel-pad { height: 102px; }
@@ -1508,7 +1510,6 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
   font-size: 22px; font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--on-surface);
-  will-change: transform, opacity;
 }
 .wheel-col.align-right .wheel-item { justify-content: flex-end; padding-right: 6px; }
 .wheel-col.align-left  .wheel-item { justify-content: flex-start; padding-left: 6px; }

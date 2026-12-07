@@ -44,7 +44,7 @@ export function buildValues(min, max, step, current) {
  */
 export function wheelColumnHTML({ id, values, unit = '', align = 'center', label = '' }) {
   return `
-    <div class="wheel-col align-${align}" id="${id}" data-swipe="off" role="listbox" aria-label="${escape(label)}">
+    <div class="wheel-col align-${align}" id="${id}" data-swipe="off" role="listbox" tabindex="0" aria-label="${escape(label)}">
       <div class="wheel-pad" aria-hidden="true"></div>
       ${values.map((v, i) => `
         <div class="wheel-item" role="option" data-idx="${i}">
@@ -69,6 +69,7 @@ export function mountWheel(colEl, {
   let currentIdx = Math.max(0, values.findIndex((v) => Math.abs(v - initialValue) < 1e-6));
   colEl.scrollTop = currentIdx * itemHeight;
 
+  let selectedNode = null;
   const paint3D = () => {
     const center = colEl.scrollTop / itemHeight;
     const nearest = Math.max(0, Math.min(values.length - 1, Math.round(center)));
@@ -86,8 +87,14 @@ export function mountWheel(colEl, {
       const node = nodes[i];
       node.style.transform = `perspective(280px) rotateX(${rotX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
       node.style.opacity = opacity.toFixed(2);
-      node.classList.toggle('selected', i === nearest);
-      node.setAttribute('aria-selected', i === nearest ? 'true' : 'false');
+    }
+    // На быстром броске центр прыгает дальше окна перерисовки — снимаем выбор со старой строки явно.
+    if (selectedNode !== nodes[nearest]) {
+      selectedNode?.classList.remove('selected');
+      selectedNode?.setAttribute('aria-selected', 'false');
+      selectedNode = nodes[nearest];
+      selectedNode.classList.add('selected');
+      selectedNode.setAttribute('aria-selected', 'true');
     }
     return nearest;
   };
@@ -95,28 +102,42 @@ export function mountWheel(colEl, {
   paint3D();
 
   let raf = 0;
-  let commitTimer = 0;
+  let lastHaptic = 0;
 
+  // Экран перерисовывается целиком, и отложенный кадр может прийти уже после того,
+  // как колонку выкинули из DOM. У отсоединённого элемента scrollTop = 0, и без этой
+  // проверки барабан «выбрал» бы первое значение и затёр черновик (0 кг × 1).
   colEl.addEventListener('scroll', () => {
     if (raf) return;
     raf = requestAnimationFrame(() => {
       raf = 0;
+      if (!colEl.isConnected) return;
       const nearest = paint3D();
       if (nearest !== currentIdx) {
         currentIdx = nearest;
-        haptic('light');
+        // На быстром броске щелчков десятки в секунду — хаптику прореживаем.
+        const now = performance.now();
+        if (now - lastHaptic > 40) {
+          lastHaptic = now;
+          haptic('light');
+        }
         onChange?.(values[nearest]);
       }
-      clearTimeout(commitTimer);
-      commitTimer = setTimeout(() => {
-        const finalIdx = paint3D();
-        if (finalIdx !== currentIdx) {
-          currentIdx = finalIdx;
-          onChange?.(values[finalIdx]);
-        }
-      }, 90);
     });
   }, { passive: true });
+
+  // Клавиатура: стрелки двигают на строку, Enter открывает ручной ввод.
+  colEl.addEventListener('keydown', (e) => {
+    const delta = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (delta) {
+      e.preventDefault();
+      const idx = Math.max(0, Math.min(values.length - 1, currentIdx + delta));
+      colEl.scrollTo({ top: idx * itemHeight, behavior: 'smooth' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      onTapCenter?.();
+    }
+  });
 
   // Клик по строке: если это центр — ручной ввод; если соседняя — плавно докрутить.
   let dragged = false;

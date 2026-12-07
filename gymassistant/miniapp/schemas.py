@@ -106,6 +106,13 @@ class ExercisePatchIn(BaseModel):
     weight_step: float | None = Field(default=None, ge=0, le=50)
     equipment: str | None = Field(default=None, max_length=16)
 
+    @field_validator("equipment")
+    @classmethod
+    def known_equipment(cls, value: str | None) -> str | None:
+        if value is not None and value not in EQUIPMENT:
+            raise ValueError(f"неизвестный снаряд: {value}")
+        return value
+
 
 class UserExerciseIn(BaseModel):
     name: str = Field(min_length=1, max_length=150)
