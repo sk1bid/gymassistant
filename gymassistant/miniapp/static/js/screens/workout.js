@@ -2,23 +2,24 @@
  * Активная тренировка.
  *
  * Экран работает в двух режимах:
- * - Обычный подход: таблица подходов + два полукруглых контрола в стиле Apple
- *   Sleep Dial (Вес и Повторения друг под другом) с точным шагом и инерцией.
+ * - Обычный подход: таблица подходов + два вертикальных 3D-барабана в стиле
+ *   будильника iPadOS (Вес и Повторения рядом по центру, общая стеклянная капсула
+ *   выделения, магнитный snap, чип выбора шага).
  * - Круговой блок (Вариант B): доска всех станций круга сразу + быстрый зачёт «✓»
  *   в 1 тап + свободный порядок (тап по любой станции) + компактная плашка отдыха
- *   внутри круга + компактные полукруги внизу.
+ *   внутри круга + компактные 3D-барабаны внизу.
  *
  * Источник правды — сервер. После каждого подхода и правки сервер возвращает
  * полное состояние тренировки, и экран перерисовывается целиком.
  */
 import { api } from './../api.js';
-import { dialSVG, wireDial } from './../dial.js';
 import * as rest from './../rest.js';
 import { go } from './../router.js';
 import { confirm, haptic, mainButton, mainButtonProgress } from './../tg.js';
 import {
   act, clock, escape, fieldError, on, onAction, onAll, plural, q, render, run, sheet, toast, volume, weight,
 } from './../ui.js';
+import { buildValues, mountWheel, wheelColumnHTML } from './../wheel.js';
 
 let state = null;
 let unsubscribe = null;
@@ -26,8 +27,9 @@ let unsubscribe = null;
 let justRested = false;
 /** Выбранная станция в круговом блоке (по умолчанию — текущая с сервера). */
 let selectedStationId = null;
-/** Текущие значения полукругов для активного упражнения/станции. */
+/** Текущие значения барабанов для активного упражнения/станции. */
 let draft = { exerciseId: null, weight: 0, reps: 10 };
+let keepDraft = false;
 
 const DEFAULT_STEP = 2.5;
 const BODYWEIGHT = 'bodyweight';
@@ -106,6 +108,11 @@ function startingRepsFor(ex, setNumber) {
 }
 
 function initDraft(ex, setNumber) {
+  if (keepDraft && draft.exerciseId === ex.id) {
+    keepDraft = false;
+    return;
+  }
+  keepDraft = false;
   draft = {
     exerciseId: ex.id,
     weight: startingWeightFor(ex, setNumber),
@@ -177,7 +184,8 @@ function drawEntry() {
   justRested = false;
   const hasWeight = showsWeightFor(ex);
   const wStep = stepOf(ex);
-  const wUnit = unitOf(ex);
+  const weightValues = hasWeight ? buildValues(0, Math.max(200, draft.weight + wStep * 10), wStep, draft.weight) : [];
+  const repValues = buildValues(1, Math.max(50, draft.reps + 10), 1, draft.reps);
 
   render(`
     ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
@@ -189,33 +197,31 @@ function drawEntry() {
 
     ${setTable(ex, current)}
 
-    ${hasWeight ? `
-      <div class="dial-card mt-3">
-        <div class="dial-head">
-          <span class="dial-label">${isStack(ex) ? 'Нагрузка' : (isBodyweight(ex) ? 'Доп. вес, кг' : 'Вес, кг')}</span>
-          <div class="dial-controls">
-            <button type="button" class="dial-pill" data-nudge="weight" data-dir="-1" aria-label="Уменьшить на ${wStep}">−${wStep}</button>
-            <button type="button" class="dial-pill accent" id="step-chip" aria-label="Изменить шаг веса">шаг ${wStep} ▾</button>
-            <button type="button" class="dial-pill" data-nudge="weight" data-dir="1" aria-label="Увеличить на ${wStep}">+${wStep}</button>
+    <div class="wheel-card mt-3">
+      <div class="wheel-head${hasWeight ? '' : ' single'}">
+        ${hasWeight ? `
+          <div class="wheel-col-title align-right">
+            <span>${isStack(ex) ? 'Нагрузка' : (isBodyweight(ex) ? 'Доп. вес' : 'Вес')}</span>
+            <button type="button" class="step-pill" id="step-chip" aria-label="Изменить шаг веса">шаг ${wStep} ▾</button>
           </div>
-        </div>
-        <div class="dial-stage" id="dial-weight" data-swipe="off">
-          ${renderWeightDial(ex, prev, false)}
-        </div>
+          <div class="wheel-col-title align-left">Повторения</div>
+        ` : `
+          <div class="wheel-col-title">Повторения</div>
+          <button type="button" class="step-pill" id="belt">+ вес</button>
+        `}
       </div>
-    ` : '<button class="btn quiet mt-3" id="belt">+ отягощение</button>'}
 
-    <div class="dial-card mt-3">
-      <div class="dial-head">
-        <span class="dial-label">Повторения</span>
-        <div class="dial-controls">
-          <button type="button" class="dial-pill" data-nudge="reps" data-dir="-1" aria-label="Минус 1 повторение">−1</button>
-          <button type="button" class="dial-pill" data-nudge="reps" data-dir="1" aria-label="Плюс 1 повторение">+1</button>
-        </div>
+      <div class="wheel-box${hasWeight ? '' : ' single'}">
+        <div class="wheel-band" aria-hidden="true"></div>
+        ${hasWeight ? wheelColumnHTML({
+          id: 'wheel-weight', values: weightValues, unit: unitOf(ex), align: 'right', label: 'Вес',
+        }) : ''}
+        ${wheelColumnHTML({
+          id: 'wheel-reps', values: repValues, unit: '', align: hasWeight ? 'left' : 'center', label: 'Повторения',
+        })}
       </div>
-      <div class="dial-stage" id="dial-reps" data-swipe="off">
-        ${renderRepsDial(ex, prev, false)}
-      </div>
+
+      <div class="wheel-delta" id="wheel-delta">${deltaSummaryHTML(ex, prev)}</div>
     </div>
 
     ${nextUpCue()}
@@ -232,7 +238,7 @@ function drawEntry() {
     if (banner) setTimeout(() => banner.classList.add('gone'), 3500);
   }
 
-  bindDials(ex, prev, false);
+  bindWheels(ex, prev, weightValues, repValues, false);
   bindSetRows(ex);
 
   on('#belt', 'click', () => {
@@ -259,6 +265,8 @@ function drawCircuit() {
   const resting = rest.isResting();
   const restedBanner = justRested;
   justRested = false;
+  const weightValues = hasWeight ? buildValues(0, Math.max(200, draft.weight + wStep * 10), wStep, draft.weight) : [];
+  const repValues = buildValues(1, Math.max(50, draft.reps + 10), 1, draft.reps);
 
   render(`
     ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
@@ -305,36 +313,25 @@ function drawCircuit() {
       }).join('')}
     </div>
 
-    <!-- Нижний док с компактными Apple-полукругами для выбранной станции -->
+    <!-- Нижний док с компактными 3D-барабанами для выбранной станции -->
     <div class="circuit-dock mt-3">
-      <div class="dial-head">
+      <div class="dock-head">
         <span class="lead grow">${escape(ex.name)}</span>
-        ${hasWeight ? `
-          <div class="dial-controls">
-            <button type="button" class="dial-pill" data-nudge="weight" data-dir="-1">−${wStep}</button>
-            <button type="button" class="dial-pill accent" id="step-chip">шаг ${wStep} ▾</button>
-            <button type="button" class="dial-pill" data-nudge="weight" data-dir="1">+${wStep}</button>
-          </div>
-        ` : '<button type="button" class="dial-pill" id="belt">+ вес</button>'}
+        ${hasWeight
+          ? `<button type="button" class="step-pill" id="step-chip">шаг ${wStep} ▾</button>`
+          : '<button type="button" class="step-pill" id="belt">+ вес</button>'}
       </div>
 
       ${progressionNote(ex)}
 
-      ${hasWeight ? `
-        <div class="dial-stage" id="dial-weight" data-swipe="off">
-          ${renderWeightDial(ex, prev, true)}
-        </div>
-      ` : ''}
-
-      <div class="dial-head mt-2">
-        <span class="dial-label">Повторения</span>
-        <div class="dial-controls">
-          <button type="button" class="dial-pill" data-nudge="reps" data-dir="-1">−1</button>
-          <button type="button" class="dial-pill" data-nudge="reps" data-dir="1">+1</button>
-        </div>
-      </div>
-      <div class="dial-stage" id="dial-reps" data-swipe="off">
-        ${renderRepsDial(ex, prev, true)}
+      <div class="wheel-box compact${hasWeight ? '' : ' single'} mt-1">
+        <div class="wheel-band" aria-hidden="true"></div>
+        ${hasWeight ? wheelColumnHTML({
+          id: 'wheel-weight', values: weightValues, unit: unitOf(ex), align: 'right', label: 'Вес',
+        }) : ''}
+        ${wheelColumnHTML({
+          id: 'wheel-reps', values: repValues, unit: 'повт', align: hasWeight ? 'left' : 'center', label: 'Повторения',
+        })}
       </div>
     </div>
 
@@ -399,7 +396,7 @@ function drawCircuit() {
     await logSetPayload(exId, w, r);
   });
 
-  bindDials(ex, prev, true);
+  bindWheels(ex, prev, weightValues, repValues, true);
 
   on('#belt', 'click', () => {
     beltOn = ex.id;
@@ -411,55 +408,23 @@ function drawCircuit() {
   mainButton(submitLabel(ex), submitSet);
 }
 
-/* ---------------------------------------------------------------- полукруги */
+/* ---------------------------------------------------------------- 3D-барабаны */
 
-function weightDelta(ex, prev) {
-  if (!prev) return { text: '', cls: '' };
-  const diff = Math.round((draft.weight - prev.weight) * 100) / 100;
-  if (diff === 0) return { text: 'как в прошлый раз', cls: '' };
-  const u = unitOf(ex);
-  return {
-    text: `${diff > 0 ? '+' : '−'}${weight(Math.abs(diff))}${u ? ` ${u}` : ''} к прошлому разу`,
-    cls: diff > 0 ? 'up' : 'down',
-  };
-}
-
-function repsDelta(ex, prev) {
-  if (!prev) return { text: ex.reps ? `план ${ex.reps}` : '', cls: '' };
-  const diff = draft.reps - prev.reps;
-  if (diff === 0) return { text: `как в прошлый раз`, cls: '' };
-  return {
-    text: `${diff > 0 ? '+' : '−'}${plural(Math.abs(diff), 'повторение', 'повторения', 'повторений')} к прошлому разу`,
-    cls: diff > 0 ? 'up' : 'down',
-  };
-}
-
-function renderWeightDial(ex, prev, compact) {
-  const d = weightDelta(ex, prev);
-  return dialSVG({
-    value: draft.weight,
-    step: stepOf(ex),
-    min: 0,
-    max: 300,
-    unit: unitOf(ex),
-    sub: compact ? '' : d.text,
-    subClass: d.cls,
-    compact,
-  });
-}
-
-function renderRepsDial(ex, prev, compact) {
-  const d = repsDelta(ex, prev);
-  return dialSVG({
-    value: draft.reps,
-    step: 1,
-    min: 1,
-    max: 100,
-    unit: compact ? 'повт' : '',
-    sub: compact ? '' : d.text,
-    subClass: d.cls,
-    compact,
-  });
+function deltaSummaryHTML(ex, prev) {
+  if (!prev) return ex.reps ? `план ${ex.reps} повт.` : '';
+  const parts = [];
+  if (showsWeightFor(ex)) {
+    const dw = Math.round((draft.weight - prev.weight) * 100) / 100;
+    if (dw !== 0) {
+      const u = unitOf(ex);
+      parts.push(`<span class="${dw > 0 ? 'up' : 'down'}">${dw > 0 ? '+' : '−'}${weight(Math.abs(dw))}${u ? ` ${u}` : ''}</span>`);
+    }
+  }
+  const dr = draft.reps - prev.reps;
+  if (dr !== 0) {
+    parts.push(`<span class="${dr > 0 ? 'up' : 'down'}">${dr > 0 ? '+' : '−'}${plural(Math.abs(dr), 'повторение', 'повторения', 'повторений')}</span>`);
+  }
+  return parts.length ? `${parts.join(' · ')} к прошлому разу` : 'как в прошлый раз';
 }
 
 function submitLabel(ex) {
@@ -469,57 +434,36 @@ function submitLabel(ex) {
   return `Записать · ${val}`;
 }
 
-function bindDials(ex, prev, compact) {
-  const wStage = q('#dial-weight');
-  const rStage = q('#dial-reps');
+function bindWheels(ex, prev, weightValues, repValues, compact) {
+  const itemHeight = compact ? 32 : 34;
+  const deltaEl = q('#wheel-delta');
 
-  const refreshWeight = () => {
-    if (wStage) wStage.innerHTML = renderWeightDial(ex, prev, compact);
-    mainButton(submitLabel(ex), submitSet);
-  };
-  const refreshReps = () => {
-    if (rStage) rStage.innerHTML = renderRepsDial(ex, prev, compact);
+  const syncMeta = () => {
+    if (deltaEl) deltaEl.innerHTML = deltaSummaryHTML(ex, prev);
     mainButton(submitLabel(ex), submitSet);
   };
 
-  if (wStage) {
-    wireDial(wStage, {
-      get: () => draft.weight,
-      set: (v) => { draft.weight = v; },
-      getStep: () => stepOf(ex),
-      min: 0,
-      max: 300,
-      pxPerStep: 14,
-      onUpdate: refreshWeight,
-      onTapNumber: () => openManualInput('weight', ex, refreshWeight),
+  const wCol = q('#wheel-weight');
+  if (wCol) {
+    mountWheel(wCol, {
+      values: weightValues,
+      initialValue: draft.weight,
+      itemHeight,
+      onChange: (v) => { draft.weight = v; syncMeta(); },
+      onTapCenter: () => openManualInput('weight', ex, () => { keepDraft = true; draw(); }),
     });
   }
 
-  if (rStage) {
-    wireDial(rStage, {
-      get: () => draft.reps,
-      set: (v) => { draft.reps = v; },
-      getStep: () => 1,
-      min: 1,
-      max: 100,
-      pxPerStep: 16,
-      onUpdate: refreshReps,
-      onTapNumber: () => openManualInput('reps', ex, refreshReps),
+  const rCol = q('#wheel-reps');
+  if (rCol) {
+    mountWheel(rCol, {
+      values: repValues,
+      initialValue: draft.reps,
+      itemHeight,
+      onChange: (v) => { draft.reps = v; syncMeta(); },
+      onTapCenter: () => openManualInput('reps', ex, () => { keepDraft = true; draw(); }),
     });
   }
-
-  onAll('[data-nudge]', 'click', (node) => {
-    const dir = Number(node.dataset.dir);
-    haptic('light');
-    if (node.dataset.nudge === 'weight') {
-      const s = stepOf(ex);
-      draft.weight = Math.max(0, Math.min(300, Math.round((draft.weight + dir * s) * 100) / 100));
-      refreshWeight();
-    } else {
-      draft.reps = Math.max(1, Math.min(100, draft.reps + dir));
-      refreshReps();
-    }
-  });
 
   on('#step-chip', 'click', () => openStepSheet(ex));
 }

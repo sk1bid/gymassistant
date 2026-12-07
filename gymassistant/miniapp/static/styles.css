@@ -97,13 +97,9 @@
   /* Высота плашки отдыха: по ней списки и липкие панели отступают снизу. */
   --rest-h: 72px;
 
-  /* Полукруглые пикеры (Apple Sleep Dial): глубокий желоб, ребристая дуга, бегунок. */
-  --dial-groove:           #DCE4DC;
-  --dial-arc:              #216A49;
-  --dial-arc-rib:          rgba(255, 255, 255, .3);
-  --dial-inner:            #F4F9F3;
-  --dial-knob:             #FFFFFF;
-  --dial-knob-icon:        #216A49;
+  /* 3D-барабаны в стиле iPadOS (Liquid Glass капсула выделения). */
+  --wheel-pill:            rgba(33, 106, 73, .10);
+  --wheel-pill-border:     rgba(33, 106, 73, .16);
 
   --dur-fast: .1s;
   --dur-base: .2s;
@@ -153,12 +149,8 @@
   --heat-4:                #8BD4AB;
   --scrim:                 rgba(0, 0, 0, .6);
 
-  --dial-groove:           #050806;
-  --dial-arc:              #274434;
-  --dial-arc-rib:          rgba(139, 212, 171, .3);
-  --dial-inner:            #1D251F;
-  --dial-knob:             #2E5741;
-  --dial-knob-icon:        #A7F0C6;
+  --wheel-pill:            rgba(221, 229, 220, .11);
+  --wheel-pill-border:     rgba(221, 229, 220, .14);
 }
 
 /* ---------------------------------------------------------------- база */
@@ -1432,52 +1424,110 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
   from { opacity: 0; transform: translateY(-8px); }
 }
 
-/* ---------------------------------------------------------------- полукруги и круговая */
+/* ---------------------------------------------------------------- 3D-барабаны (iPadOS) */
 
-.dial-card {
+.wheel-card {
   background: var(--surface-container-low);
   border-radius: 22px;
-  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3);
 }
 
-.dial-head {
+.wheel-head {
+  display: grid; grid-template-columns: 1fr 1fr; align-items: center;
+  gap: var(--sp-4); padding: 0 var(--sp-2) var(--sp-1);
+}
+.wheel-head.single {
+  display: flex; justify-content: space-between;
+}
+
+.wheel-col-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--fs-xs); font-weight: 600; color: var(--on-surface-variant);
+}
+.wheel-col-title.align-right { justify-content: flex-end; }
+.wheel-col-title.align-left  { justify-content: flex-start; }
+
+.dock-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: var(--sp-2); padding: 0 2px;
 }
 
-.dial-label {
-  font-size: var(--fs-sm); font-weight: 600; color: var(--on-surface-variant);
-}
-
-.dial-controls {
-  display: flex; align-items: center; gap: 6px; flex: 0 0 auto;
-}
-
-.dial-pill {
-  min-height: 36px; padding: 0 11px;
+.step-pill {
+  min-height: 28px; padding: 0 10px;
   border-radius: var(--shape-full);
-  background: var(--surface-container-high);
-  color: var(--on-surface);
-  font-size: var(--fs-xs); font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  background: var(--primary-container); color: var(--on-primary-container);
+  font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   transition: transform var(--dur-fast) var(--ease);
 }
-.dial-pill:active { transform: scale(.94); }
-.dial-pill.accent {
-  background: var(--primary-container); color: var(--on-primary-container);
+.step-pill:active { transform: scale(.94); }
+
+/*
+  Два вертикальных 3D-цилиндра рядом по центру — как «07 | 30» в будильнике iPadOS:
+  7 видимых строк (3 сверху + центр + 3 снизу), общая стеклянная капсула выделения
+  и плавная маска растворения к верхнему и нижнему краям.
+*/
+.wheel-box {
+  position: relative;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+  height: 238px; overflow: hidden;
+}
+.wheel-box.single { grid-template-columns: 1fr; }
+.wheel-box.compact { height: 160px; gap: 16px; }
+
+/* Общая стеклянная капсула (Liquid Glass pill) поверх выбранного ряда. */
+.wheel-band {
+  position: absolute; left: 4px; right: 4px; top: 50%;
+  height: 36px; transform: translateY(-50%);
+  border-radius: var(--shape-full);
+  background: var(--wheel-pill);
+  border: 1px solid var(--wheel-pill-border);
+  pointer-events: none;
+}
+.wheel-box.compact .wheel-band { height: 34px; }
+
+.wheel-col {
+  position: relative; height: 100%;
+  overflow-y: auto; scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  cursor: grab;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.35) 14%, #000 38%, #000 62%, rgba(0,0,0,.35) 86%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,.35) 14%, #000 38%, #000 62%, rgba(0,0,0,.35) 86%, transparent 100%);
+}
+.wheel-col:active { cursor: grabbing; }
+.wheel-col::-webkit-scrollbar { display: none; }
+
+.wheel-pad { height: 102px; }
+.wheel-box.compact .wheel-pad { height: 64px; }
+
+.wheel-item {
+  height: 34px;
+  display: flex; align-items: center; justify-content: center;
+  scroll-snap-align: center;
+  font-size: 22px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--on-surface);
+  will-change: transform, opacity;
+}
+.wheel-col.align-right .wheel-item { justify-content: flex-end; padding-right: 6px; }
+.wheel-col.align-left  .wheel-item { justify-content: flex-start; padding-left: 6px; }
+.wheel-box.compact .wheel-item { height: 32px; font-size: 20px; }
+
+.wheel-item.selected { font-weight: 600; font-size: 24px; }
+.wheel-box.compact .wheel-item.selected { font-size: 22px; }
+
+.wheel-unit {
+  font-size: 13px; font-weight: 500; color: var(--on-surface-variant);
+  margin-left: 4px;
 }
 
-.dial-stage {
-  /* Палец захватывается дугой — страница не прокручивается и не свайпается. */
-  touch-action: none;
-  cursor: grab;
-  margin-top: 2px;
+.wheel-delta {
+  text-align: center; font-size: var(--fs-xs); font-weight: 500;
+  color: var(--on-surface-variant); margin-top: var(--sp-1); min-height: 18px;
 }
-.dial-stage:active { cursor: grabbing; }
-.dial-svg { display: block; width: 100%; height: auto; }
-.dial-sub { fill: var(--on-surface-variant); }
-.dial-sub.up { fill: var(--up); }
-.dial-sub.down { fill: var(--down); }
+.wheel-delta .up   { color: var(--up); }
+.wheel-delta .down { color: var(--down); }
 
 /* Сетка выбора шага в шторке. */
 .step-grid {
