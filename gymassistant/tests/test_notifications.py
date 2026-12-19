@@ -762,3 +762,28 @@ async def test_notifier_tick_isolates_user_errors(db, monkeypatch):
         await task
 
     assert handled == [second_user]
+
+
+
+async def test_auto_close_stale_session_and_ambient_coach(db):
+    from datetime import timedelta
+    from database.models import TrainingSession
+    from database.orm_extra import utcnow
+    from database.orm_notify import AMBIENT_KINDS
+    from workers.notifier import _auto_close_stale_session
+
+    assert "coach" in AMBIENT_KINDS
+
+    old_start = utcnow() - timedelta(hours=4)
+    from sqlalchemy import select
+    from database.models import TrainingDay
+    day_id = await db.scalar(select(TrainingDay.id).limit(1))
+    ts = TrainingSession(user_id=USER_ID, training_day_id=day_id or 1, date=old_start, note="test")
+    db.add(ts)
+    await db.commit()
+    await db.refresh(ts)
+
+    closed = await _auto_close_stale_session(db, USER_ID)
+    assert closed is True
+    await db.refresh(ts)
+    assert ts.finished_at is not None

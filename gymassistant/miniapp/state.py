@@ -19,7 +19,10 @@ from database.orm_extra import (
 )
 from database.orm_query import orm_get_exercises, orm_get_program, orm_get_training_day
 from miniapp.serializers import day_json, exercise_json, rest_json
-from services.progression import suggest
+from database.orm_health import orm_get_health_metrics_window
+from services.clock import now_in, resolve_tz
+from services.progression import apply_readiness, suggest
+from services.readiness import compute_readiness
 from services.workout import DEFAULT_CIRCULAR_ROUNDS, build_plan, current_step, done_counts
 
 
@@ -29,6 +32,7 @@ async def exercise_card(
     exercise,
     current_session_id=None,
     target_sets: int | None = None,
+    readiness_zone: str | None = None,
 ) -> dict:
     """
     Карточка упражнения на экране подхода: рекорд и что было в прошлый раз.
@@ -54,6 +58,14 @@ async def exercise_card(
         previous,
         before,
     )
+    working_w = max((s.weight for s in previous if s.weight > 0), default=None) if previous else None
+    hint = apply_readiness(hint, readiness_zone, working_w)
+
+    suggest_json = None
+    if hint:
+        suggest_json = {"action": hint.action, "weight": hint.weight}
+        if hint.reason:
+            suggest_json["reason"] = hint.reason
 
     return {
         **card,
@@ -61,7 +73,7 @@ async def exercise_card(
         "prev": [{"weight": s.weight, "reps": s.repetitions} for s in previous],
         # Что подставить в поле веса. null — предлагать нечего (упражнение новое
         # или все прошлые подходы без веса).
-        "suggest": {"action": hint.action, "weight": hint.weight} if hint else None,
+        "suggest": suggest_json,
     }
 
 
@@ -77,6 +89,12 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
 
     plan = build_plan(exercises, rounds)
     done = await orm_get_sets_of_session(session, training_session.id)
+    metric_rows = await orm_get_health_metrics_window(session, user.user_id, days=35)
+    if metric_rows:
+        tz = resolve_tz(user.timezone)
+        readiness_zone = compute_readiness(metric_rows, now_in(tz), tz).zone
+    else:
+        readiness_zone = "unknown"
     step = current_step(plan, done)
 
     current = None
@@ -105,6 +123,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
                     session, user.user_id, by_id[ex_id],
                     current_session_id=training_session.id,
                     target_sets=step.total_rounds,
+                    readiness_zone=readiness_zone,
                 )
                 if ex_id == step.exercise_id:
                     current_card = card
@@ -134,6 +153,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
             current_card = await exercise_card(
                 session, user.user_id, by_id[step.exercise_id],
                 current_session_id=training_session.id,
+                readiness_zone=readiness_zone,
             )
 
         current = {

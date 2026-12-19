@@ -18,7 +18,7 @@ from database.models import Notification, NotificationPrefs, Set, TrainingSessio
 from services.clock import utcnow
 
 # Виды, которые делят одно место в сутках (см. `_ambient` в services/notifications.py).
-AMBIENT_KINDS = ("streak", "missed", "week", "comeback")
+AMBIENT_KINDS = ("streak", "missed", "week", "comeback", "coach")
 
 # Поля, которые правит Mini App. Перечислены явно: PATCH приходит с фронта, и
 # принимать оттуда произвольные имена колонок нельзя.

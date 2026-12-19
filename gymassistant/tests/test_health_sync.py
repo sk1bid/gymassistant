@@ -78,9 +78,16 @@ def test_sleep_keeps_durations_and_drops_moments():
 
     rows = rows_from("sleep_analysis", docs)
 
-    assert field_map(rows) == {
-        "awake": 0.04, "core": 4.08, "deep": 0.86, "rem": 1.44, "in_bed": 0.0,
-    }
+    fmap = field_map(rows)
+    assert fmap["awake"] == 0.04
+    assert fmap["core"] == 4.08
+    assert fmap["deep"] == 0.86
+    assert fmap["rem"] == 1.44
+    assert fmap["in_bed"] == 0.0
+    assert fmap["sleep_start_ts"] == pytest.approx(datetime(2026, 8, 8, 19, 28, 38).timestamp())
+    assert fmap["sleep_end_ts"] == pytest.approx(datetime(2026, 8, 9, 1, 55, 9).timestamp())
+    assert "in_bed_start_ts" not in fmap
+    assert "in_bed_end_ts" not in fmap
 
 
 def test_service_keys_never_become_fields():

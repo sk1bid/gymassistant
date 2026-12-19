@@ -50,6 +50,7 @@ class Suggestion:
     """Что подставить в поле веса и почему."""
     action: str
     weight: float
+    reason: str | None = None
 
 
 def round_to_step(value: float, step: float) -> float:
@@ -142,3 +143,23 @@ def _deload(working: float, step: float) -> float:
     if target >= working:
         target = round(working - step, 2)
     return max(target, step if step > 0 else 0.0)
+
+
+
+def apply_readiness(
+    hint: Suggestion | None,
+    readiness_zone: str | None,
+    working_weight: float | None = None,
+) -> Suggestion | None:
+    """
+    Адаптирует подсказку прогрессии под дневную готовность:
+    в красный день (Readiness < 45) не предлагает повышение веса (UP → HOLD).
+    """
+    if hint is None or readiness_zone != "red":
+        return hint
+    if hint.action == UP:
+        target = working_weight if (working_weight is not None and working_weight > 0) else hint.weight
+        return Suggestion(HOLD, target, reason="readiness_red")
+    if hint.action == HOLD:
+        return Suggestion(HOLD, hint.weight, reason="readiness_red_light")
+    return hint

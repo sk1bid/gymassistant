@@ -301,11 +301,13 @@ async def orm_start_training_session(
     return new
 
 
-async def orm_finish_training_session(session: AsyncSession, training_session_id):
+async def orm_finish_training_session(
+    session: AsyncSession, training_session_id, finished_at=None
+):
     await session.execute(
         update(TrainingSession)
         .where(TrainingSession.id == training_session_id)
-        .values(finished_at=utcnow())
+        .values(finished_at=finished_at or utcnow())
     )
     await session.commit()
 

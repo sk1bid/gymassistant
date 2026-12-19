@@ -136,6 +136,17 @@ def rows_from(name: str, docs) -> list[dict]:
 
         for key, raw in doc.items():
             if key in _SERVICE:
+                if name == "sleep_analysis" and key in ("sleepStart", "sleepEnd"):
+                    m = to_moment(raw)
+                    if m is not None:
+                        rows.append({
+                            "name": name,
+                            "field": f"{_snake(key)}_ts",
+                            "measured_at": moment,
+                            "value": m.replace(tzinfo=timezone.utc).timestamp(),
+                            "units": "epoch_s",
+                            "source": source,
+                        })
                 continue
             value = to_number(raw)
             if value is None:

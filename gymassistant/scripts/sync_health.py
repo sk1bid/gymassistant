@@ -20,6 +20,7 @@ hae-server по HTTP, а не в его MongoDB напрямую: у API ста�
 из-за одной было бы глупо. Ненулевой код возврата — только если не удалось ничего.
 """
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 import sys
@@ -39,6 +40,17 @@ USER_ID = os.getenv("HEALTH_USER_ID", "")
 # Секунд на одну метрику. Самые крупные (basal_energy_burned — под десять тысяч
 # документов) отдаются мегабайтами и без пагинации, так что запас нужен щедрый.
 TIMEOUT = int(os.getenv("HAE_TIMEOUT", "120"))
+SYNC_DAYS = int(os.getenv("HEALTH_SYNC_DAYS", "14"))
+RARE_METRICS = frozenset({
+    "weight_body_mass",
+    "body_fat_percentage",
+    "body_mass_index",
+    "lean_body_mass",
+    "lean_body_mass",
+    "body_mass_index",
+    "vo2_max",
+    "six_minute_walking_test_distance",
+})
 
 # Что тянем. Списком, а не автоопределением: у hae-server нет ручки «перечисли
 # метрики» — читать их можно только поимённо. Список снят с живой базы 15 августа
@@ -90,11 +102,19 @@ def metrics_to_sync() -> tuple[str, ...]:
     return tuple(name.strip() for name in raw.split(",") if name.strip())
 
 
-async def fetch(session: aiohttp.ClientSession, name: str):
+async def fetch(session: aiohttp.ClientSession, name: str, sync_days: int = SYNC_DAYS):
     """Документы одной метрики. None — сходить не удалось (не то же, что «пусто»)."""
     url = f"{BASE_URL}/api/metrics/{name}"
+    params = None
+    if sync_days > 0:
+        window_days = max(sync_days, 90) if name in RARE_METRICS else sync_days
+        now_utc = datetime.now(timezone.utc)
+        params = {
+            "from": (now_utc - timedelta(days=window_days)).isoformat(),
+            "to": now_utc.isoformat(),
+        }
     try:
-        async with session.get(url) as response:
+        async with session.get(url, params=params) as response:
             if response.status == 404:
                 # Метрику ни разу не присылали — обычное дело для списка с запасом.
                 return []

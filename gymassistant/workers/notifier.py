@@ -91,6 +91,7 @@ MINIAPP_URL = os.getenv("MINIAPP_URL", "")
 # и оно измеряется часами. Отдых, которому нужна секундная точность, ведёт
 # отдельный воркер со своим тиком в пять секунд.
 TICK_SECONDS = 60
+AUTO_CLOSE_IDLE_MINUTES = 180
 
 router = Router()
 
@@ -170,7 +171,26 @@ async def notifier(bot: Bot, session_maker) -> None:
         await asyncio.sleep(TICK_SECONDS)
 
 
+async def _auto_close_stale_session(session, user_id: int) -> bool:
+    """Авто-закрывает забытую тренировку через 3 часа простоя от последнего подхода."""
+    training = await orm_open_sessions_of(session, user_id)
+    if training is None:
+        return False
+    _, last_set = await orm_session_activity(session, training.id)
+    since = last_set or training.date
+    if since is None:
+        return False
+    idle_minutes = int((utcnow() - since).total_seconds() // 60)
+    if idle_minutes < AUTO_CLOSE_IDLE_MINUTES:
+        return False
+    await orm_finish_training_session(session, training.id, finished_at=since)
+    await orm_stop_rest_timer(session, user_id)
+    logging.info("авто-закрыта забытая тренировка session_id=%s user_id=%s idle=%sm", training.id, user_id, idle_minutes)
+    return True
+
+
 async def _handle_user(bot: Bot, session, user) -> None:
+    await _auto_close_stale_session(session, user.user_id)
     for push in plan(await _facts(session, user)):
         await _send(bot, session, user, push)
 
