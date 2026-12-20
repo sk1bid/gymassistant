@@ -1340,6 +1340,7 @@ body.with-nav #rest-bar {
   transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease);
 }
 .toast[data-kind="error"] { background: var(--error-container); color: var(--on-error-container); }
+.toast[data-kind="success"] { background: var(--primary-container); color: var(--on-primary-container); }
 .toast.show { opacity: 1; transform: none; pointer-events: auto; }
 body.with-nav .toast { bottom: calc(var(--nav-h) + var(--sp-3) + env(safe-area-inset-bottom)); }
 body.with-nav.resting .toast {
@@ -1650,4 +1651,51 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
 .feeling-btn:active {
   transform: scale(0.92);
   background: var(--primary-container);
+}
+
+/* WebGL/GLSL Apple Intelligence edge-glow overlay (rendered by js/ai_glow.js). */
+.ai-glow-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 110;
+  display: none;
+  mix-blend-mode: normal;
+}
+:root[data-theme="dark"] .ai-glow-canvas {
+  mix-blend-mode: screen;
+}
+
+.feeling-card {
+  position: relative;
+  overflow: hidden;
+}
+.feeling-card.thinking .feeling-skip {
+  opacity: 0;
+  pointer-events: none;
+}
+.feeling-card.thinking .feeling-btn:not(.picked) {
+  opacity: .28;
+  transform: scale(.94);
+}
+.feeling-btn {
+  transition: transform 140ms var(--ease-emph), background 140ms var(--ease), opacity 160ms var(--ease);
+}
+.feeling-btn.picked {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  transform: scale(1.08);
+}
+@media (hover: hover) and (pointer: fine) {
+  .feeling-btn:not(:disabled):hover {
+    background: var(--secondary-container);
+    transform: scale(1.04);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feeling-btn.picked,
+  .feeling-card.thinking .feeling-btn:not(.picked) { transform: none; }
 }

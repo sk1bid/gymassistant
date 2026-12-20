@@ -12,6 +12,7 @@
  * Источник правды — сервер. После каждого подхода и правки сервер возвращает
  * полное состояние тренировки, и экран перерисовывается целиком.
  */
+import { finishAiGlow, preloadAiGlow, startAiGlow } from './../ai_glow.js';
 import { api } from './../api.js';
 import * as rest from './../rest.js';
 import { go } from './../router.js';
@@ -57,6 +58,10 @@ export async function workoutScreen(params, stale) {
 
   if (!state.session_id) {
     return go('/', { replace: true });
+  }
+
+  if (state.pre_feeling == null && state.sets.length === 0) {
+    preloadAiGlow();
   }
 
   rest.sync(state.rest);
@@ -649,17 +654,41 @@ function feelingCardHTML() {
   `;
 }
 
+
+
 function bindFeelingHandlers() {
   onAll('[data-feeling]', 'click', async (btn) => {
     const val = Number(btn?.dataset?.feeling);
-    if (!val || !state?.session_id) return;
+    if (!val || !state?.session_id || btn.disabled) return;
+    const card = btn.closest('.feeling-card');
+    const titleEl = card?.querySelector('.feeling-head span');
+    const origTitle = titleEl?.textContent || 'Как самочувствие?';
+    const allBtns = card ? [...card.querySelectorAll('[data-feeling]')] : [btn];
+
+    // 0 мс: мгновенная визуальная реакция до ответа сети
     haptic('light');
-    const updated = await run(btn, () => api.training.feeling(state.session_id, val));
-    if (!updated) return;
-    state = updated;
-    keepDraft = false;
-    toast('План подстроен под самочувствие');
-    draw();
+    btn.classList.add('picked');
+    card?.classList.add('thinking');
+    if (titleEl) titleEl.textContent = 'Подстраиваю веса…';
+    allBtns.forEach((b) => { b.disabled = true; });
+    startAiGlow(btn);
+
+    try {
+      const updated = await api.training.feeling(state.session_id, val);
+      state = updated;
+      keepDraft = false;
+      haptic('success');
+      finishAiGlow(true);
+      draw();
+      toast('План подстроен под самочувствие', 'success');
+    } catch (error) {
+      finishAiGlow(false);
+      btn.classList.remove('picked');
+      card?.classList.remove('thinking');
+      if (titleEl) titleEl.textContent = origTitle;
+      allBtns.forEach((b) => { b.disabled = false; });
+      toast(error?.message || 'Не получилось, повторите', 'error');
+    }
   });
   on('[data-feeling-skip]', 'click', () => {
     dismissedFeelingSession = state?.session_id || null;

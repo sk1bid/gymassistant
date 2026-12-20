@@ -75,17 +75,31 @@ async def orm_upsert_health_metrics(session: AsyncSession, user_id: int, rows) -
 
 
 
+READINESS_METRICS = (
+    "heart_rate_variability",
+    "resting_heart_rate",
+    "sleep_analysis",
+    "apple_sleeping_wrist_temperature",
+)
+
+
 async def orm_get_health_metrics_window(
-    session: AsyncSession, user_id: int, days: int = 35
+    session: AsyncSession,
+    user_id: int,
+    days: int = 35,
+    names: tuple[str, ...] | None = READINESS_METRICS,
 ) -> list[HealthMetric]:
-    """Возвращает плоские строки health_metric за последние `days` дней."""
+    """Возвращает плоские строки health_metric за последние `days` дней (по умолчанию 4 метрики готовности)."""
     cutoff = utcnow() - timedelta(days=days)
+    conds = [
+        HealthMetric.user_id == user_id,
+        HealthMetric.measured_at >= cutoff,
+    ]
+    if names:
+        conds.append(HealthMetric.name.in_(names))
     stmt = (
         select(HealthMetric)
-        .where(
-            HealthMetric.user_id == user_id,
-            HealthMetric.measured_at >= cutoff,
-        )
+        .where(*conds)
         .order_by(HealthMetric.measured_at.asc())
     )
     return list((await session.execute(stmt)).scalars().all())
