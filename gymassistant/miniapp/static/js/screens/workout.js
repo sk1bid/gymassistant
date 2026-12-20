@@ -198,12 +198,8 @@ function draw() {
 
   if (state.finished) return drawFinished();
   if (rest.isResting() && !isIntraCircuitRest()) return drawRest();
-  if (state.circuit) {
-    drawCircuit();
-  } else {
-    drawEntry();
-  }
-  bindFeelingHandlers();
+  if (state.circuit) return drawCircuit();
+  return drawEntry();
 }
 
 /* ---------------------------------------------------------------- обычная тренировка */
@@ -274,6 +270,7 @@ function drawEntry() {
     if (banner) setTimeout(() => banner.classList.add('gone'), 3500);
   }
 
+  bindFeelingHandlers();
   bindWheels(ex, prev, weightValues, repValues, false);
   bindSetRows(ex);
 
@@ -311,6 +308,7 @@ function drawCircuit() {
 
   render(`
     ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
+    ${feelingCardHTML()}
 
     <div class="circuit-top">
       <div>
@@ -436,6 +434,7 @@ function drawCircuit() {
     await logSetPayload(exId, w, r);
   });
 
+  bindFeelingHandlers();
   bindWheels(ex, prev, weightValues, repValues, true);
 
   on('#belt', 'click', () => {
@@ -651,11 +650,11 @@ function feelingCardHTML() {
 }
 
 function bindFeelingHandlers() {
-  onAll('[data-feeling]', 'click', async (ev) => {
-    const val = Number(ev.currentTarget.dataset.feeling);
+  onAll('[data-feeling]', 'click', async (btn) => {
+    const val = Number(btn?.dataset?.feeling);
     if (!val || !state?.session_id) return;
     haptic('light');
-    const updated = await run(() => api.training.feeling(state.session_id, val));
+    const updated = await run(btn, () => api.training.feeling(state.session_id, val));
     if (!updated) return;
     state = updated;
     keepDraft = false;
