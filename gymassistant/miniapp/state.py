@@ -8,6 +8,8 @@
 (services/workout.py). Закрыли Mini App, перезапустили под, открыли с другого
 телефона — шаг тот же.
 """
+import json
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import TrainingSession, User
@@ -21,7 +23,7 @@ from database.orm_query import orm_get_exercises, orm_get_program, orm_get_train
 from miniapp.serializers import day_json, exercise_json, rest_json
 from database.orm_health import orm_get_health_metrics_window
 from services.clock import now_in, resolve_tz
-from services.progression import apply_readiness, suggest
+from services.progression import apply_ai_decision, apply_readiness, suggest
 from services.readiness import compute_readiness
 from services.workout import DEFAULT_CIRCULAR_ROUNDS, build_plan, current_step, done_counts
 
@@ -33,6 +35,7 @@ async def exercise_card(
     current_session_id=None,
     target_sets: int | None = None,
     readiness_zone: str | None = None,
+    ai_decision: dict | None = None,
 ) -> dict:
     """
     Карточка упражнения на экране подхода: рекорд и что было в прошлый раз.
@@ -60,12 +63,21 @@ async def exercise_card(
     )
     working_w = max((s.weight for s in previous if s.weight > 0), default=None) if previous else None
     hint = apply_readiness(hint, readiness_zone, working_w)
+    hint = apply_ai_decision(
+        hint,
+        ai_decision,
+        step=card["step"],
+        working_weight=working_w,
+        base_reps=exercise.base_reps or 1,
+    )
 
     suggest_json = None
     if hint:
         suggest_json = {"action": hint.action, "weight": hint.weight}
         if hint.reason:
             suggest_json["reason"] = hint.reason
+        if hint.target_reps is not None:
+            suggest_json["target_reps"] = hint.target_reps
 
     return {
         **card,
@@ -89,6 +101,15 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
 
     plan = build_plan(exercises, rounds)
     done = await orm_get_sets_of_session(session, training_session.id)
+    ai_plan_data = None
+    if getattr(training_session, "ai_plan", None):
+        try:
+            parsed = json.loads(training_session.ai_plan)
+            if isinstance(parsed, dict):
+                ai_plan_data = parsed
+        except Exception:
+            ai_plan_data = None
+    ai_exercises = (ai_plan_data or {}).get("exercises") or {}
     metric_rows = await orm_get_health_metrics_window(session, user.user_id, days=35)
     if metric_rows:
         tz = resolve_tz(user.timezone)
@@ -124,6 +145,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
                     current_session_id=training_session.id,
                     target_sets=step.total_rounds,
                     readiness_zone=readiness_zone,
+                    ai_decision=ai_exercises.get(str(ex_id)),
                 )
                 if ex_id == step.exercise_id:
                     current_card = card
@@ -154,6 +176,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
                 session, user.user_id, by_id[step.exercise_id],
                 current_session_id=training_session.id,
                 readiness_zone=readiness_zone,
+                ai_decision=ai_exercises.get(str(step.exercise_id)),
             )
 
         current = {
@@ -192,6 +215,8 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
     return {
         "ok": True,
         "session_id": str(training_session.id),
+        "pre_feeling": getattr(training_session, "pre_feeling", None),
+        "ai_tone": (ai_plan_data or {}).get("session_tone"),
         "day": day_json(day) if day else None,
         "finished": step is None,
         "progress": {"done": len(done), "total": len(plan)},

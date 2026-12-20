@@ -14,6 +14,11 @@ class StartTrainingIn(BaseModel):
     training_day_id: int
 
 
+class FeelingIn(BaseModel):
+    session_id: str
+    feeling: int = Field(ge=1, le=5)
+
+
 class SetIn(BaseModel):
     session_id: str
     exercise_id: int

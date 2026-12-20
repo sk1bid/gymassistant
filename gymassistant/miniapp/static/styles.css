@@ -1608,3 +1608,46 @@ body.with-main .toast { bottom: calc(var(--tap) + var(--sp-6) + env(safe-area-in
   padding: var(--sp-3);
   border: 1px solid var(--outline-variant);
 }
+
+/* Компактная оценка самочувствия перед тренировкой (5 смайликов). */
+.feeling-card {
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--shape-md);
+  background: var(--surface-container-low);
+}
+.feeling-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-sm);
+  color: var(--on-surface-variant);
+  margin-bottom: var(--sp-2);
+}
+.feeling-skip {
+  border: none;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-sm);
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.feeling-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+.feeling-btn {
+  border: none;
+  border-radius: var(--shape-md);
+  background: var(--surface-container-high);
+  font-size: 24px;
+  line-height: 1;
+  padding: 10px 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.feeling-btn:active {
+  transform: scale(0.92);
+  background: var(--primary-container);
+}

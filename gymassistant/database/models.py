@@ -248,6 +248,8 @@ class TrainingSession(Base):
     training_day_id: Mapped[int] = mapped_column(
         ForeignKey('training_day.id', ondelete='SET NULL'), nullable=True
     )
+    pre_feeling: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    ai_plan: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     user: Mapped['User'] = relationship(
         "User",

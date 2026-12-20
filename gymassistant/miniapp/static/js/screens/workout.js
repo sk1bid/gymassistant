@@ -38,6 +38,14 @@ const STEP_PRESETS = [1, 1.25, 2, 2.5, 5, 7, 7.5, 10];
 
 /** Пояс надет: id упражнения со своим весом, для которого раскрыли полукруг веса. */
 let beltOn = null;
+let dismissedFeelingSession = null;
+const FEELING_OPTIONS = [
+  [1, '😫', 'Разбит'],
+  [2, '😕', 'Тяжело'],
+  [3, '😐', 'Норм'],
+  [4, '🙂', 'Хорошо'],
+  [5, '🔥', 'Огонь'],
+];
 
 export async function workoutScreen(params, stale) {
   const dayId = params?.dayId;
@@ -124,6 +132,8 @@ function startingWeightFor(ex, setNumber) {
 }
 
 function startingRepsFor(ex, setNumber) {
+  const today = state.sets.filter((s) => s.exercise_id === ex.id && !s.skipped);
+  if (!today.length && ex.suggest?.target_reps) return ex.suggest.target_reps;
   const prev = previousSetFor(ex, setNumber);
   return prev?.reps ?? ex.reps ?? 10;
 }
@@ -188,8 +198,12 @@ function draw() {
 
   if (state.finished) return drawFinished();
   if (rest.isResting() && !isIntraCircuitRest()) return drawRest();
-  if (state.circuit) return drawCircuit();
-  return drawEntry();
+  if (state.circuit) {
+    drawCircuit();
+  } else {
+    drawEntry();
+  }
+  bindFeelingHandlers();
 }
 
 /* ---------------------------------------------------------------- обычная тренировка */
@@ -210,6 +224,7 @@ function drawEntry() {
 
   render(`
     ${restedBanner ? '<div class="go-banner" role="status" aria-live="polite">Отдых окончен — пора!</div>' : ''}
+    ${feelingCardHTML()}
     <div class="overline flush">${position(current)}</div>
 
     <div class="exercise-name">${escape(ex.name)}</div>
@@ -618,12 +633,64 @@ function position(current) {
     : round;
 }
 
+function feelingCardHTML() {
+  if (!state || state.pre_feeling != null || state.sets.length > 0) return '';
+  if (dismissedFeelingSession === state.session_id) return '';
+  const btns = FEELING_OPTIONS.map(([val, emoji, label]) =>
+    `<button type="button" class="feeling-btn" data-feeling="${val}" aria-label="${label}">${emoji}</button>`
+  ).join('');
+  return `
+    <div class="feeling-card" role="group" aria-label="Самочувствие перед тренировкой">
+      <div class="feeling-head">
+        <span>Как самочувствие?</span>
+        <button type="button" class="feeling-skip" data-feeling-skip="1">Пропустить</button>
+      </div>
+      <div class="feeling-row">${btns}</div>
+    </div>
+  `;
+}
+
+function bindFeelingHandlers() {
+  onAll('[data-feeling]', 'click', async (ev) => {
+    const val = Number(ev.currentTarget.dataset.feeling);
+    if (!val || !state?.session_id) return;
+    haptic('light');
+    const updated = await run(() => api.training.feeling(state.session_id, val));
+    if (!updated) return;
+    state = updated;
+    keepDraft = false;
+    toast('План подстроен под самочувствие');
+    draw();
+  });
+  on('[data-feeling-skip]', 'click', () => {
+    dismissedFeelingSession = state?.session_id || null;
+    draw();
+  });
+}
+
 function progressionNote(ex) {
   const hint = ex.suggest;
-  if (!hint || hint.action === 'hold') return '';
+  if (!hint) return '';
   const today = state.sets.some((s) => s.exercise_id === ex.id && !s.skipped);
-  if (today) return '';
+  if (today && !String(hint.reason || '').startsWith('ai_')) return '';
 
+  if (hint.reason === 'ai_up') {
+    return '<div class="suggest-note up">↑ ИИ · +1 шаг по форме и готовности</div>';
+  }
+  if (hint.reason === 'ai_reps') {
+    return `<div class="suggest-note up">↗ ИИ · держим вес, цель ${hint.target_reps} повт.</div>`;
+  }
+  if (hint.reason === 'ai_light') {
+    return '<div class="suggest-note down">↓ ИИ · лёгкий режим по состоянию</div>';
+  }
+  if (hint.reason === 'ai_deload') {
+    return '<div class="suggest-note down">↓ ИИ · разгрузка</div>';
+  }
+  if (hint.reason === 'readiness_red' || hint.reason === 'readiness_red_light') {
+    return '<div class="suggest-note down">⏸ Низкая готовность · держим вес</div>';
+  }
+  if (hint.action === 'hold') return '';
+  if (today) return '';
   if (hint.action === 'up') {
     return '<div class="suggest-note up">↑ Повышаем вес · две тренировки по плану</div>';
   }

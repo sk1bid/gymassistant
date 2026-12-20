@@ -1,4 +1,7 @@
 """Тренировочный процесс: старт, запись подходов, правка, завершение."""
+from dataclasses import asdict
+import json
+import os
 import uuid
 
 from fastapi import APIRouter, HTTPException
@@ -8,8 +11,12 @@ from database.orm_extra import (
     orm_delete_set,
     orm_finish_training_session,
     orm_get_active_session,
+    orm_get_exercise_history_6w,
+    orm_get_prev_sets_by_identity,
     orm_get_sets_of_session,
     orm_start_rest_timer,
+    orm_set_session_ai_plan,
+    orm_set_session_feeling,
     orm_start_training_session,
     orm_stop_rest_timer,
     orm_update_set,
@@ -18,11 +25,102 @@ from database.orm_query import orm_add_set, orm_get_exercises, orm_get_program, 
 from miniapp.db import Session
 from miniapp.deps import CurrentUser
 from miniapp.ownership import own_day, own_exercise, own_set, own_training_session
-from miniapp.schemas import FinishTrainingIn, SetEditIn, SetIn, SkipIn, StartTrainingIn
+from database.orm_health import orm_get_health_metrics_window, orm_get_recent_sets_with_category
+from miniapp.schemas import FeelingIn, FinishTrainingIn, SetEditIn, SetIn, SkipIn, StartTrainingIn
+from services.ai_decider import request_ai_plan, should_redecide_live
+from services.clock import now_in, resolve_tz, utcnow
+from services.equipment import weight_step
+from services.progression import suggest
+from services.readiness import compute_readiness, compute_training_load
 from miniapp.state import DEFAULT_CIRCULAR_ROUNDS, exercise_card, training_state
 from services.workout import build_plan, current_step, done_counts, rest_after
 
 router = APIRouter(prefix="/api/training", tags=["training"])
+
+def _decider_url_for(user_id: int) -> str:
+    url = os.getenv("GYM_DECIDER_URL", "").strip()
+    if not url:
+        return ""
+    allow = os.getenv("GYM_DECIDER_USERS", "").strip()
+    if allow:
+        allowed_ids = {x.strip() for x in allow.split(",") if x.strip()}
+        if str(user_id) not in allowed_ids:
+            return ""
+    return url
+
+
+async def _refresh_ai_plan(
+    session: Session, user, training, trigger: str
+) -> None:
+    url = _decider_url_for(user.user_id)
+    if not url or not training.training_day_id:
+        return
+    exercises = await orm_get_exercises(session, training.training_day_id)
+    if not exercises:
+        return
+    tz = resolve_tz(user.timezone)
+    metric_rows = await orm_get_health_metrics_window(session, user.user_id, days=35)
+    readiness = compute_readiness(metric_rows, now_in(tz), tz)
+    recent_sets = await orm_get_recent_sets_with_category(session, user.user_id, days=28)
+    load = compute_training_load(recent_sets, utcnow(), readiness)
+    done = await orm_get_sets_of_session(session, training.id)
+    by_id = {e.id: e for e in exercises}
+
+    ex_payload = []
+    for ex in exercises:
+        prev = await orm_get_prev_sets_by_identity(session, user.user_id, ex, training.id)
+        before = await orm_get_prev_sets_by_identity(session, user.user_id, ex, training.id, back=2) if prev else []
+        step = weight_step(getattr(ex, "equipment", "other"), getattr(ex, "weight_step", None))
+        hint = suggest(ex.base_sets or 1, ex.base_reps or 1, step, prev, before)
+        working_w = max((s.weight for s in prev if s.weight > 0), default=0.0) if prev else 0.0
+        hist = await orm_get_exercise_history_6w(session, user.user_id, ex, training.id, limit_sessions=5)
+        ex_payload.append({
+            "id": ex.id,
+            "name": ex.name,
+            "equipment": getattr(ex, "equipment", "other"),
+            "step": step,
+            "base_sets": ex.base_sets or 1,
+            "base_reps": ex.base_reps or 1,
+            "working_weight": working_w,
+            "baseline_action": hint.action if hint else None,
+            "recent_sessions_6w": hist,
+        })
+
+    live_payload = [
+        {
+            "exercise_id": s.exercise_id,
+            "name": by_id[s.exercise_id].name if s.exercise_id in by_id else "",
+            "weight": s.weight,
+            "reps": s.repetitions,
+            "skipped": bool(s.skipped),
+        }
+        for s in done
+    ]
+    ctx = {
+        "trigger": trigger,
+        "pre_feeling": getattr(training, "pre_feeling", None),
+        "readiness": {
+            "score": readiness.score,
+            "zone": readiness.zone,
+            "latest_day": readiness.latest_day,
+            "sleep_7d": readiness.sleep_7d,
+            "caveats": readiness.caveats,
+        },
+        "training_load": {
+            "acwr": load.acwr,
+            "deload_recommended": load.deload_recommended,
+            "deload_reasons": load.deload_reasons,
+            "muscle_groups": [asdict(mg) for mg in load.muscle_groups if mg.sets_7d > 0 or mg.recovery_pct < 100],
+        },
+        "live_session": live_payload,
+        "exercises": ex_payload,
+    }
+    plan_res = await request_ai_plan(ctx, url=url)
+    if plan_res:
+        plan_json = json.dumps(plan_res, ensure_ascii=False)
+        await orm_set_session_ai_plan(session, training.id, plan_json)
+        training.ai_plan = plan_json
+
 
 
 def parse_session_id(session_id: str) -> uuid.UUID:
@@ -62,8 +160,22 @@ async def start(body: StartTrainingIn, user: CurrentUser, session: Session):
         await orm_finish_training_session(session, active.id)
 
     started = await orm_start_training_session(session, user.user_id, day.id, note="Mini App")
+    await _refresh_ai_plan(session, user, started, trigger="start")
     return await training_state(session, user, started)
 
+
+
+
+@router.post("/feeling")
+async def set_feeling(body: FeelingIn, user: CurrentUser, session: Session):
+    """Сохраняет самочувствие перед тренировкой (1..5) и пересчитывает ai_plan."""
+    training = await own_training_session(session, user.user_id, parse_session_id(body.session_id))
+    if training.finished_at is not None:
+        raise HTTPException(400, "тренировка уже завершена")
+    await orm_set_session_feeling(session, training.id, body.feeling)
+    training.pre_feeling = body.feeling
+    await _refresh_ai_plan(session, user, training, trigger="feeling")
+    return await training_state(session, user, training)
 
 @router.get("/state")
 async def state(user: CurrentUser, session: Session):
@@ -118,6 +230,28 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
         "repetitions": body.reps,
         "training_session_id": training.id,   # UUID, а не строка — см. parse_session_id
     })
+
+    if _decider_url_for(user.user_id):
+        done_ex_count = sum(1 for s in done_before if s.exercise_id == exercise.id) + 1
+        ex_step = weight_step(getattr(exercise, "equipment", "other"), getattr(exercise, "weight_step", None))
+        expected_w = None
+        if getattr(training, "ai_plan", None):
+            try:
+                prev_sets = await orm_get_prev_sets_by_identity(session, user.user_id, exercise, training.id)
+                expected_w = max((s.weight for s in prev_sets if s.weight > 0), default=None) if prev_sets else None
+            except Exception:
+                expected_w = None
+        if should_redecide_live(
+            skipped=False,
+            weight=body.weight,
+            reps=body.reps,
+            base_reps=exercise.base_reps or 1,
+            expected_weight=expected_w,
+            step=ex_step,
+            done_sets_for_ex=done_ex_count,
+            target_sets=(closed.total_sets if closed else (exercise.base_sets or 1)),
+        ):
+            await _refresh_ai_plan(session, user, training, trigger="live_set")
 
     await _schedule_rest(
         session, user, training,
@@ -282,6 +416,8 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
         count = planned - done_counts(done).get(exercise.id, 0)
 
     await orm_add_skipped_sets(session, training.id, exercise.id, count)
+    if _decider_url_for(user.user_id):
+        await _refresh_ai_plan(session, user, training, trigger="live_skip")
     await _schedule_rest(
         session, user, training,
         closed=target_step, program=program, exercises=exercises, plan=plan,

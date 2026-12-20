@@ -98,6 +98,7 @@ export const api = {
 
   training: {
     start:     (trainingDayId) => request('POST', 'api/training/start', { training_day_id: trainingDayId }),
+    feeling:   (sessionId, feeling) => request('POST', 'api/training/feeling', { session_id: sessionId, feeling }),
     state:     () => request('GET', 'api/training/state'),
     addSet:    (payload) => request('POST', 'api/training/set', payload),
     skip:      (sessionId, exerciseId, wholeExercise = false) => request('POST', 'api/training/skip', {

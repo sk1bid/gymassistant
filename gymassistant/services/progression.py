@@ -51,6 +51,7 @@ class Suggestion:
     action: str
     weight: float
     reason: str | None = None
+    target_reps: int | None = None
 
 
 def round_to_step(value: float, step: float) -> float:
@@ -162,4 +163,51 @@ def apply_readiness(
         return Suggestion(HOLD, target, reason="readiness_red")
     if hint.action == HOLD:
         return Suggestion(HOLD, hint.weight, reason="readiness_red_light")
+    return hint
+
+
+
+def apply_ai_decision(
+    hint: Suggestion | None,
+    decision: dict | None,
+    *,
+    step: float,
+    working_weight: float | None,
+    base_reps: int,
+    min_confidence: float = 0.70,
+) -> Suggestion | None:
+    """
+    Накладывает адаптивное решение `gemini-decision-2` поверх базовой прогрессии 2-for-2.
+    При отсутствии решения, низкой уверенности (< min_confidence) или нулевом весе
+    бесшовно возвращает детерминированный `hint`.
+    """
+    if not decision or not working_weight or working_weight <= 0:
+        return hint
+    try:
+        conf = float(decision.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return hint
+    if conf < min_confidence:
+        return hint
+
+    mode = str(decision.get("mode") or "").upper()
+    if mode == "PROGRESS_WEIGHT":
+        return Suggestion(
+            UP,
+            round_to_step(working_weight + progress_step(working_weight, step), step),
+            reason="ai_up",
+        )
+    if mode == "PROGRESS_REPS":
+        return Suggestion(
+            HOLD,
+            working_weight,
+            reason="ai_reps",
+            target_reps=max(1, int(base_reps)) + 2,
+        )
+    if mode == "HOLD":
+        return Suggestion(HOLD, working_weight, reason="ai_hold")
+    if mode == "LIGHT_DAY":
+        return Suggestion(DOWN, _deload(working_weight, step), reason="ai_light")
+    if mode == "DELOAD":
+        return Suggestion(DOWN, _deload(working_weight, step), reason="ai_deload")
     return hint

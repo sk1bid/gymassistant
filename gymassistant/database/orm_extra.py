@@ -535,3 +535,88 @@ async def orm_reorder_exercises(session: AsyncSession, day_id: int, ids: list[in
 
     await session.commit()
     return True
+
+
+
+async def orm_set_session_feeling(
+    session: AsyncSession, training_session_id, feeling: int
+) -> None:
+    await session.execute(
+        update(TrainingSession)
+        .where(TrainingSession.id == training_session_id)
+        .values(pre_feeling=feeling)
+    )
+    await session.commit()
+
+
+async def orm_set_session_ai_plan(
+    session: AsyncSession, training_session_id, ai_plan_json: str | None
+) -> None:
+    await session.execute(
+        update(TrainingSession)
+        .where(TrainingSession.id == training_session_id)
+        .values(ai_plan=ai_plan_json)
+    )
+    await session.commit()
+
+
+async def orm_get_exercise_history_6w(
+    session: AsyncSession,
+    user_id: int,
+    exercise: Exercise,
+    current_session_id=None,
+    limit_sessions: int = 6,
+) -> list[dict]:
+    """Компактная сводка по упражнению за последние 6 недель (до `limit_sessions` сессий)."""
+    cutoff = utcnow() - timedelta(days=42)
+    conds = [
+        TrainingSession.user_id == user_id,
+        TrainingSession.date >= cutoff,
+        exercise_identity(exercise),
+    ]
+    if current_session_id is not None:
+        conds.append(TrainingSession.id != current_session_id)
+
+    stmt = (
+        select(
+            TrainingSession.id.label("session_id"),
+            TrainingSession.date.label("session_date"),
+            Set.weight,
+            Set.repetitions,
+            Set.skipped,
+        )
+        .join(TrainingSession, TrainingSession.id == Set.training_session_id)
+        .join(Exercise, Exercise.id == Set.exercise_id)
+        .where(*conds)
+        .order_by(TrainingSession.date.desc(), Set.id.asc())
+    )
+    rows = (await session.execute(stmt)).mappings().all()
+    by_sid: dict[str, dict] = {}
+    for r in rows:
+        sid = str(r["session_id"])
+        entry = by_sid.get(sid)
+        if entry is None:
+            if len(by_sid) >= limit_sessions:
+                continue
+            entry = {
+                "date": r["session_date"].date().isoformat(),
+                "sets": 0,
+                "skipped": 0,
+                "max_w": 0.0,
+                "min_reps": None,
+                "max_reps": None,
+            }
+            by_sid[sid] = entry
+        if r["skipped"]:
+            entry["skipped"] += 1
+            continue
+        entry["sets"] += 1
+        w = float(r["weight"] or 0.0)
+        reps = int(r["repetitions"] or 0)
+        if w > entry["max_w"]:
+            entry["max_w"] = w
+        if entry["min_reps"] is None or reps < entry["min_reps"]:
+            entry["min_reps"] = reps
+        if entry["max_reps"] is None or reps > entry["max_reps"]:
+            entry["max_reps"] = reps
+    return list(by_sid.values())
