@@ -968,6 +968,7 @@ button.set-row:active { background: var(--surface-container); }
 */
 .set-row.now { color: var(--on-surface); font-weight: 500; }
 .set-row .was { color: var(--outline); }
+.set-row.now .was { font-weight: 400; font-size: var(--fs-xs); }
 
 /*
   План во время подхода свёрнут. Он нужен раз за тренировку — прикинуть, сколько

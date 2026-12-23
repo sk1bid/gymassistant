@@ -615,7 +615,7 @@ function setTable(ex, current) {
         <span class="mark">${now ? '●' : '·'}</span>
         ${name}
         ${now
-          ? '<span class="pill on">сейчас</span>'
+          ? `${was ? `<span class="v was">было ${setValue(was.weight, was.reps, ex, false)}</span>` : ''}<span class="pill on">сейчас</span>`
           : `<span class="v was">${was ? `было ${setValue(was.weight, was.reps, ex, false)}` : ''}</span>`}
       </div>
     `);

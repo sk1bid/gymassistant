@@ -13,7 +13,7 @@
 """
 from datetime import datetime, timedelta
 
-from sqlalchemy import Float, cast, delete, func, select, update
+from sqlalchemy import Float, and_, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import (
@@ -60,13 +60,47 @@ def _lifted():
     return Set.skipped.is_(False)
 
 
+def _real_session_ids(user_id: int):
+    """
+    ID реальных (не тестовых/случайных) тренировок пользователя.
+
+    Сессия считается реальной, если в ней >= 2 выполненных (не skipped) подходов,
+    либо она запущена по дню с единственным запланированным упражнением (1+ подход).
+    Отсекает случайные 1-подходные клики в многоупражненческих днях и старые
+    1-подходные заглушки бота (`training_day_id IS NULL`).
+    """
+    lifted_count = (
+        select(func.count(Set.id))
+        .where(Set.training_session_id == TrainingSession.id, _lifted())
+        .correlate(TrainingSession)
+        .scalar_subquery()
+    )
+    day_ex_count = (
+        select(func.count(Exercise.id))
+        .where(Exercise.training_day_id == TrainingSession.training_day_id)
+        .correlate(TrainingSession)
+        .scalar_subquery()
+    )
+    return select(TrainingSession.id).where(
+        TrainingSession.user_id == user_id,
+        or_(
+            lifted_count >= 2,
+            and_(
+                TrainingSession.training_day_id.isnot(None),
+                lifted_count >= 1,
+                day_ex_count <= 1,
+            ),
+        ),
+    )
+
+
 async def orm_get_max_weight_by_identity(session: AsyncSession, user_id: int, exercise: Exercise) -> float:
     """Рекорд веса по упражнению — через все программы пользователя."""
     stmt = (
         select(func.coalesce(func.max(Set.weight), 0.0))
         .join(Exercise, Set.exercise_id == Exercise.id)
         .join(TrainingSession, Set.training_session_id == TrainingSession.id)
-        .where(TrainingSession.user_id == user_id, exercise_identity(exercise), _lifted())
+        .where(TrainingSession.user_id == user_id, TrainingSession.id.in_(_real_session_ids(user_id)), exercise_identity(exercise), _lifted())
     )
     return float((await session.execute(stmt)).scalar() or 0.0)
 
@@ -77,7 +111,7 @@ async def orm_get_max_volume_by_identity(session: AsyncSession, user_id: int, ex
         select(func.coalesce(func.max(Set.weight * Set.repetitions), 0.0))
         .join(Exercise, Set.exercise_id == Exercise.id)
         .join(TrainingSession, Set.training_session_id == TrainingSession.id)
-        .where(TrainingSession.user_id == user_id, exercise_identity(exercise), _lifted())
+        .where(TrainingSession.user_id == user_id, TrainingSession.id.in_(_real_session_ids(user_id)), exercise_identity(exercise), _lifted())
     )
     return float((await session.execute(stmt)).scalar() or 0.0)
 
@@ -102,13 +136,15 @@ async def orm_get_prev_sets_by_identity(
         select(TrainingSession.id)
         .join(Set, TrainingSession.id == Set.training_session_id)
         .join(Exercise, Set.exercise_id == Exercise.id)
-        .where(TrainingSession.user_id == user_id, exercise_identity(exercise), _lifted())
+        .where(TrainingSession.user_id == user_id, TrainingSession.id.in_(_real_session_ids(user_id)), exercise_identity(exercise), _lifted())
     )
     if current_session_id is not None:
         prev_session = prev_session.where(TrainingSession.id != current_session_id)
 
+    min_ex_sets = 2 if (exercise.base_sets or 1) >= 2 else 1
     prev_session = (
         prev_session.group_by(TrainingSession.id, TrainingSession.date)
+        .having(func.count(Set.id) >= min_ex_sets)
         .order_by(TrainingSession.date.desc())
         .limit(1)
         .offset(max(0, back - 1))
@@ -138,7 +174,7 @@ async def orm_get_exercise_progress(session: AsyncSession, user_id: int, exercis
         )
         .join(Set, TrainingSession.id == Set.training_session_id)
         .join(Exercise, Set.exercise_id == Exercise.id)
-        .where(TrainingSession.user_id == user_id, exercise_identity(exercise), _lifted())
+        .where(TrainingSession.user_id == user_id, TrainingSession.id.in_(_real_session_ids(user_id)), exercise_identity(exercise), _lifted())
         .group_by(TrainingSession.id, TrainingSession.date)
         .order_by(TrainingSession.date)
     )
@@ -219,7 +255,7 @@ async def orm_get_sessions_summary(session: AsyncSession, user_id: int, limit: i
             func.count(func.distinct(Set.exercise_id)).label("exercises"),
         )
         .join(Set, TrainingSession.id == Set.training_session_id)
-        .where(TrainingSession.user_id == user_id, _lifted())
+        .where(TrainingSession.user_id == user_id, TrainingSession.id.in_(_real_session_ids(user_id)), _lifted())
         .group_by(TrainingSession.id, TrainingSession.date, TrainingSession.note)
         .order_by(TrainingSession.date.desc())
         .limit(limit)
@@ -569,8 +605,10 @@ async def orm_get_exercise_history_6w(
 ) -> list[dict]:
     """Компактная сводка по упражнению за последние 6 недель (до `limit_sessions` сессий)."""
     cutoff = utcnow() - timedelta(days=42)
+    min_ex_sets = 2 if (exercise.base_sets or 1) >= 2 else 1
     conds = [
         TrainingSession.user_id == user_id,
+        TrainingSession.id.in_(_real_session_ids(user_id)),
         TrainingSession.date >= cutoff,
         exercise_identity(exercise),
     ]
@@ -619,4 +657,7 @@ async def orm_get_exercise_history_6w(
             entry["min_reps"] = reps
         if entry["max_reps"] is None or reps > entry["max_reps"]:
             entry["max_reps"] = reps
-    return list(by_sid.values())
+    return [
+        entry for entry in by_sid.values()
+        if entry["skipped"] > 0 or entry["sets"] >= min_ex_sets
+    ]
