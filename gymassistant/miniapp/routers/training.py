@@ -1,6 +1,8 @@
 """Тренировочный процесс: старт, запись подходов, правка, завершение."""
 from dataclasses import asdict
+import asyncio
 import json
+import logging
 import os
 import uuid
 
@@ -22,6 +24,8 @@ from database.orm_extra import (
     orm_update_set,
 )
 from database.orm_query import orm_add_set, orm_get_exercises, orm_get_program, orm_get_training_day
+from database.engine import session_maker
+from database.models import TrainingSession, User
 from miniapp.db import Session
 from miniapp.deps import CurrentUser
 from miniapp.ownership import own_day, own_exercise, own_set, own_training_session
@@ -51,13 +55,13 @@ def _decider_url_for(user_id: int) -> str:
 
 async def _refresh_ai_plan(
     session: Session, user, training, trigger: str
-) -> None:
+) -> bool:
     url = _decider_url_for(user.user_id)
     if not url or not training.training_day_id:
-        return
+        return False
     exercises = await orm_get_exercises(session, training.training_day_id)
     if not exercises:
-        return
+        return False
     tz = resolve_tz(user.timezone)
     metric_rows = await orm_get_health_metrics_window(session, user.user_id, days=35)
     readiness = compute_readiness(metric_rows, now_in(tz), tz)
@@ -120,6 +124,31 @@ async def _refresh_ai_plan(
         plan_json = json.dumps(plan_res, ensure_ascii=False)
         await orm_set_session_ai_plan(session, training.id, plan_json)
         training.ai_plan = plan_json
+        return True
+    return False
+
+
+_bg_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_ai_refresh_bg(user_id: int, training_id: uuid.UUID, trigger: str) -> None:
+    if not _decider_url_for(user_id):
+        return
+
+    async def _runner() -> None:
+        try:
+            async with session_maker() as bg_session:
+                bg_user = await bg_session.get(User, user_id)
+                bg_training = await bg_session.get(TrainingSession, training_id)
+                if not bg_user or not bg_training or bg_training.finished_at is not None:
+                    return
+                await _refresh_ai_plan(bg_session, bg_user, bg_training, trigger=trigger)
+        except Exception as exc:
+            logging.warning("background ai refresh failed (%s): %s", trigger, exc)
+
+    task = asyncio.create_task(_runner())
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
 
 
 
@@ -160,7 +189,7 @@ async def start(body: StartTrainingIn, user: CurrentUser, session: Session):
         await orm_finish_training_session(session, active.id)
 
     started = await orm_start_training_session(session, user.user_id, day.id, note="Mini App")
-    await _refresh_ai_plan(session, user, started, trigger="start")
+    _schedule_ai_refresh_bg(user.user_id, started.id, trigger="start")
     return await training_state(session, user, started)
 
 
@@ -174,8 +203,10 @@ async def set_feeling(body: FeelingIn, user: CurrentUser, session: Session):
         raise HTTPException(400, "тренировка уже завершена")
     await orm_set_session_feeling(session, training.id, body.feeling)
     training.pre_feeling = body.feeling
-    await _refresh_ai_plan(session, user, training, trigger="feeling")
-    return await training_state(session, user, training)
+    applied = await _refresh_ai_plan(session, user, training, trigger="feeling")
+    data = await training_state(session, user, training)
+    data["ai_applied"] = applied
+    return data
 
 @router.get("/state")
 async def state(user: CurrentUser, session: Session):
@@ -251,7 +282,7 @@ async def add_set(body: SetIn, user: CurrentUser, session: Session):
             done_sets_for_ex=done_ex_count,
             target_sets=(closed.total_sets if closed else (exercise.base_sets or 1)),
         ):
-            await _refresh_ai_plan(session, user, training, trigger="live_set")
+            _schedule_ai_refresh_bg(user.user_id, training.id, trigger="live_set")
 
     await _schedule_rest(
         session, user, training,
@@ -417,7 +448,7 @@ async def skip(body: SkipIn, user: CurrentUser, session: Session):
 
     await orm_add_skipped_sets(session, training.id, exercise.id, count)
     if _decider_url_for(user.user_id):
-        await _refresh_ai_plan(session, user, training, trigger="live_skip")
+        _schedule_ai_refresh_bg(user.user_id, training.id, trigger="live_skip")
     await _schedule_rest(
         session, user, training,
         closed=target_step, program=program, exercises=exercises, plan=plan,

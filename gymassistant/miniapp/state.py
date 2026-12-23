@@ -23,7 +23,7 @@ from database.orm_query import orm_get_exercises, orm_get_program, orm_get_train
 from miniapp.serializers import day_json, exercise_json, rest_json
 from database.orm_health import orm_get_health_metrics_window
 from services.clock import now_in, resolve_tz
-from services.progression import apply_ai_decision, apply_readiness, suggest
+from services.progression import apply_ai_decision, apply_readiness, has_live_struggle, suggest
 from services.readiness import compute_readiness
 from services.workout import DEFAULT_CIRCULAR_ROUNDS, build_plan, current_step, done_counts
 
@@ -36,6 +36,7 @@ async def exercise_card(
     target_sets: int | None = None,
     readiness_zone: str | None = None,
     ai_decision: dict | None = None,
+    allow_light: bool = True,
 ) -> dict:
     """
     Карточка упражнения на экране подхода: рекорд и что было в прошлый раз.
@@ -69,6 +70,7 @@ async def exercise_card(
         step=card["step"],
         working_weight=working_w,
         base_reps=exercise.base_reps or 1,
+        allow_light=allow_light,
     )
 
     suggest_json = None
@@ -110,6 +112,17 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
         except Exception:
             ai_plan_data = None
     ai_exercises = (ai_plan_data or {}).get("exercises") or {}
+    prev_working_weights: dict[int, float] = {}
+    for ex_id in {s.exercise_id for s in done}:
+        ex_obj = by_id.get(ex_id)
+        if not ex_obj:
+            continue
+        prev_sets = await orm_get_prev_sets_by_identity(session, user.user_id, ex_obj, training_session.id)
+        if prev_sets:
+            pw = max((ps.weight for ps in prev_sets if ps.weight > 0), default=0.0)
+            if pw > 0:
+                prev_working_weights[ex_id] = pw
+    live_struggle = has_live_struggle(done, by_id, prev_working_weights)
     metric_rows = await orm_get_health_metrics_window(session, user.user_id, days=35)
     if metric_rows:
         tz = resolve_tz(user.timezone)
@@ -146,6 +159,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
                     target_sets=step.total_rounds,
                     readiness_zone=readiness_zone,
                     ai_decision=ai_exercises.get(str(ex_id)),
+                    allow_light=live_struggle,
                 )
                 if ex_id == step.exercise_id:
                     current_card = card
@@ -177,6 +191,7 @@ async def training_state(session: AsyncSession, user: User, training_session: Tr
                 current_session_id=training_session.id,
                 readiness_zone=readiness_zone,
                 ai_decision=ai_exercises.get(str(step.exercise_id)),
+                    allow_light=live_struggle,
             )
 
         current = {

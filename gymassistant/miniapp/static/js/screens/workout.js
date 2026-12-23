@@ -680,7 +680,11 @@ function bindFeelingHandlers() {
       haptic('success');
       finishAiGlow(true);
       draw();
-      toast('План подстроен под самочувствие', 'success');
+      if (updated.ai_applied === false) {
+        toast('Самочувствие сохранил (без ИИ — нет связи)', 'info');
+      } else {
+        toast('План подстроен под самочувствие', 'success');
+      }
     } catch (error) {
       finishAiGlow(false);
       btn.classList.remove('picked');
@@ -710,6 +714,9 @@ function progressionNote(ex) {
   }
   if (hint.reason === 'ai_light') {
     return '<div class="suggest-note down">↓ ИИ · лёгкий режим по состоянию</div>';
+  }
+  if (hint.reason === 'ai_test_weight') {
+    return '<div class="suggest-note">● ИИ · пробуем рабочий вес, посмотрим по подходу</div>';
   }
   if (hint.reason === 'ai_deload') {
     return '<div class="suggest-note down">↓ ИИ · разгрузка</div>';

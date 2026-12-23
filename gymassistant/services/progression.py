@@ -167,6 +167,30 @@ def apply_readiness(
 
 
 
+
+def has_live_struggle(
+    done_sets: Sequence,
+    exercises_by_id: dict,
+    prev_working_weights: dict[int, float] | None = None,
+) -> bool:
+    """True только если живые подходы текущей сессии реально доказали спад."""
+    for s in done_sets or ():
+        if bool(getattr(s, "skipped", False)):
+            return True
+        ex_id = getattr(s, "exercise_id", None)
+        ex = exercises_by_id.get(ex_id) if ex_id is not None else None
+        base_reps = int(getattr(ex, "base_reps", 0) or 0) if ex is not None else 0
+        reps = int(getattr(s, "repetitions", 0) or 0)
+        if base_reps > 0 and reps <= base_reps - SHORTFALL:
+            return True
+        if prev_working_weights and ex_id in prev_working_weights:
+            prev_w = prev_working_weights[ex_id]
+            w = float(getattr(s, "weight", 0.0) or 0.0)
+            if prev_w and prev_w > 0 and 0 < w < float(prev_w):
+                return True
+    return False
+
+
 def apply_ai_decision(
     hint: Suggestion | None,
     decision: dict | None,
@@ -175,6 +199,7 @@ def apply_ai_decision(
     working_weight: float | None,
     base_reps: int,
     min_confidence: float = 0.70,
+    allow_light: bool = True,
 ) -> Suggestion | None:
     """
     Накладывает адаптивное решение `gemini-decision-2` поверх базовой прогрессии 2-for-2.
@@ -207,7 +232,11 @@ def apply_ai_decision(
     if mode == "HOLD":
         return Suggestion(HOLD, working_weight, reason="ai_hold")
     if mode == "LIGHT_DAY":
+        if not allow_light:
+            return Suggestion(HOLD, working_weight, reason="ai_test_weight")
         return Suggestion(DOWN, _deload(working_weight, step), reason="ai_light")
     if mode == "DELOAD":
+        if not allow_light and (hint is None or hint.action != DOWN):
+            return Suggestion(HOLD, working_weight, reason="ai_test_weight")
         return Suggestion(DOWN, _deload(working_weight, step), reason="ai_deload")
     return hint

@@ -4,12 +4,26 @@
 Не тянет никаких внешних HTTP-зависимостей (только stdlib `urllib.request`).
 При любом таймауте или недоступности сервиса тихо возвращает None — тренировка
 продолжается на детерминированной прогрессии `2-for-2` + `apply_readiness`.
+Встроенный circuit breaker после 2 подряд ошибок открывает паузу на 5 минут,
+чтобы недоступный VPN/прокси не тормозил подходы.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 import urllib.request
+
+_FAIL_THRESHOLD = 2
+_COOLDOWN_SEC = 300.0
+_consecutive_failures = 0
+_circuit_open_until = 0.0
+
+
+def reset_circuit_breaker() -> None:
+    global _consecutive_failures, _circuit_open_until
+    _consecutive_failures = 0
+    _circuit_open_until = 0.0
 
 
 def should_redecide_live(
@@ -36,7 +50,17 @@ def should_redecide_live(
     return False
 
 
+def _record_failure() -> None:
+    global _consecutive_failures, _circuit_open_until
+    _consecutive_failures += 1
+    if _consecutive_failures >= _FAIL_THRESHOLD:
+        _circuit_open_until = time.monotonic() + _COOLDOWN_SEC
+
+
 def _post_json(url: str, payload: dict, timeout: float) -> dict | None:
+    global _consecutive_failures, _circuit_open_until
+    if time.monotonic() < _circuit_open_until:
+        return None
     try:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -48,13 +72,18 @@ def _post_json(url: str, payload: dict, timeout: float) -> dict | None:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
             if resp.status != 200:
+                _record_failure()
                 return None
             out = json.loads(resp.read().decode("utf-8"))
             if isinstance(out, dict) and out.get("ok"):
+                _consecutive_failures = 0
+                _circuit_open_until = 0.0
                 return out
+            _record_failure()
+            return None
     except Exception:
+        _record_failure()
         return None
-    return None
 
 
 async def request_ai_plan(
@@ -64,6 +93,6 @@ async def request_ai_plan(
     timeout: float = 2.5,
 ) -> dict | None:
     """Асинхронно запрашивает план у `gym-decider` (без блокировки event loop)."""
-    if not url:
+    if not url or time.monotonic() < _circuit_open_until:
         return None
     return await asyncio.to_thread(_post_json, url, context, timeout)
